@@ -1,0 +1,142 @@
+# =========================
+# Secrets & Credentials
+# =========================
+.env
+.env.*
+!.env.example
+kaggle.json
+*credentials*.json
+*secret*.json
+service_account*.json
+client_secret*.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.token
+.netrc
+.gcloud/
+
+# =========================
+# Datasets (APTOS & retinal imaging data must NEVER be committed)
+# =========================
+data/
+datasets/
+raw_data/
+processed_data/
+aptos*/
+APTOS*/
+train_images/
+test_images/
+val_images/
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.gz
+*.7z
+*.rar
+*.parquet
+*.feather
+*.tfrecord
+*.dcm
+*.nii
+*.nii.gz
+
+# =========================
+# Large Model Files, Checkpoints & Artifacts
+# =========================
+artifacts/*
+!artifacts/.gitkeep
+checkpoints/
+models/
+weights/
+mlruns/
+wandb/
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.safetensors
+*.h5
+*.hdf5
+*.pb
+*.tflite
+*.weights
+*.bin
+*.pkl
+*.pickle
+*.joblib
+*.mar
+
+# =========================
+# Python Caches & Environments
+# =========================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+.venv/
+venv/
+ENV/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+
+# =========================
+# Jupyter & Colab Caches
+# =========================
+.ipynb_checkpoints/
+*.ipynb_checkpoints
+
+# =========================
+# Node.js & Next.js (Frontend)
+# =========================
+node_modules/
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/build/
+.turbo/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+*.tsbuildinfo
+next-env.d.ts
+
+# =========================
+# Logs, OS & IDE Files
+# =========================
+*.log
+logs/
+.cache/
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
