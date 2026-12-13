@@ -1,7 +1,7 @@
 # RetinaGuard — Project Status
 
 **Last Updated:** 2026-12-13  
-**Phase:** Initial Workspace & Git Setup  
+**Phase:** Initial Workspace & GitHub Setup Complete  
 **Model Training Started:** No
 
 ---
@@ -22,12 +22,13 @@
 - **Toolchain Verified:**
   - Python `3.14.11` (`pip 26.3`)
   - Git `2.56.1.windows.2`
-  - Node.js `v26.15.0` (`npm.cmd 11.21.3`; note PowerShell blocks `npm.ps1` under current ExecutionPolicy, use `npm.cmd` in PowerShell)
-- **Git Initialized, Connected & Exclusions Verified:**
-  - Initialized repository on branch `main` (`git init -b main`).
-  - Connected `origin` remote to `https://github.com/SauravVenu/RetinaGuard.git` (public repository; verified reachable and empty via `git ls-remote origin`).
+  - Node.js `v26.15.0` (`npm.cmd 11.21.3`)
+- **Git Initialized, Verified & Pushed to GitHub:**
+  - Initialized repository on branch `main` (`git init -b main`) with repo-local author `SauravVenu <SauravVenu@users.noreply.github.com>`.
+  - Connected `origin` remote to `https://github.com/SauravVenu/RetinaGuard.git` (public repository).
   - Verified `.gitignore` exclusions via `git check-ignore -v` across `.env`, `.env.local`, `kaggle.json`, `credentials.json`, `secret.key`, `data/`, `datasets/`, `aptos2019/`, `train_images/`, `artifacts/best_model.pth`, `checkpoints/`, `*.pt`, `*.onnx`, `__pycache__/`, `.venv/`, `frontend/node_modules/`, `frontend/.next/`, and `.ipynb_checkpoints/`.
-  - Confirmed staged files contain only initial project structure, docs, `.gitignore`, and minimal manifests — zero datasets, credentials, `.env` files, or model weights.
+  - Confirmed only the 18 initial project files were committed (no datasets, credentials, `.env` files, or model weights).
+  - Pushed initial commit `8a3f2a4` to `origin/main` (`main` set up to track `origin/main`).
 
 ---
 
@@ -43,14 +44,17 @@
 
 ---
 
-## Blockers
+## Blockers & Notes
 
-- Pending verification of initial `git push -u origin main` to `https://github.com/SauravVenu/RetinaGuard.git`.
+- **No active blockers for initial setup.**
+- **Minor environment notes for upcoming setup:**
+  - In Windows PowerShell, `npm.ps1` is blocked by the system ExecutionPolicy; use `npm.cmd` (e.g., `npm.cmd install`) or update the CurrentUser ExecutionPolicy.
+  - Repo-local Git identity was configured as `SauravVenu <SauravVenu@users.noreply.github.com>` because no global Git `user.name`/`user.email` was set; update it anytime if you prefer a different commit author.
+  - Because the repository is public, keep strict adherence to `.gitignore` and never commit datasets, credentials, `.env` files, or model weights.
 
 ---
 
 ## Next Task
 
-1. Verify push to `origin/main` completes cleanly.
-2. Create local Python virtual environment (`.venv`) and install minimal dependencies (`requirements.txt`), plus install frontend packages via `npm.cmd install` in `frontend/`.
-3. Implement `ml/preprocessing/` baseline and synthetic-image unit tests in `tests/`.
+1. Set up the local Python virtual environment (`.venv`) and install `requirements.txt` (verify PyTorch wheel availability on Python 3.14), and run `npm.cmd install` inside `frontend/`.
+2. Implement the `ml/preprocessing/` baseline and synthetic-image unit tests in `tests/` (without downloading APTOS locally).
