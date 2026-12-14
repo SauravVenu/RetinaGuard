@@ -11,18 +11,26 @@ This version-controlled directory stores **only lightweight ID-based split manif
 
 ## Phase 1 Evidence & Artifact Verification Status
 
+Real APTOS 2019 execution results recovered from the original saved Colab notebook outputs are documented in [`docs/PHASE1_RECOVERED_EVIDENCE_REPORT.md`](../../docs/PHASE1_RECOVERED_EVIDENCE_REPORT.md):
+
+- **Real APTOS split counts (recovered from saved Notebook 02 stdout, `StratifiedGroupKFold`, `seed = 42`):** `3,662` labelled rows reconciled (`0` missing/corrupted/dropped) -> **Train `2,618` (71.49%, `2,514` groups)**, **Validation `518` (14.15%, `504` groups)**, **Test `526` (14.36%, `503` groups)** (`3,521` total unique groups across splits; zero group crossings).
+- **Real APTOS duplicate diagnostics:** Exact SHA-256 `123` groups (`251` images); Stage-1 candidates `82,867`; Stage-2 verified pairs `16`; `133` multi-image duplicate groups (`274` images); max group size `4`; max cluster pHash/dHash diameter `10 / 5`; `0` blocked transitive chain edges; `37` label-conflict groups.
+- **Train-only balanced class weights:** `{0: 0.215725, 1: 0.997920, 2: 0.388003, 3: 2.024977, 4: 1.373375}`.
+- **Train-only preprocessed RGB channel stats (`RGB [0, 1]`, `2,618` images):** `mean = [0.414565, 0.400598, 0.384689]`, `std = [0.315341, 0.295397, 0.261711]`.
+
 | Artifact Category | Expected Location | Current Status in Repository / Workspace |
 | --- | --- | --- |
-| **Notebook 01 (APTOS Audit)** | `notebooks/01_aptos_dataset_audit.ipynb` | Retained as completed (no rerun); notebook contains no saved cell outputs (`execution_count: null`) |
-| **Audit Report & Charts** | `artifacts/audit/audit_report.json` + chart PNGs (gitignored under `artifacts/`) | **Unavailable / Missing** (`artifacts/` contains only `.gitkeep`) |
-| **Split Manifests (ID-only)** | `manifests/splits/train_ids.csv`, `val_ids.csv`, `test_ids.csv` | **Unavailable / Missing** (actual APTOS split counts not yet verified in repo) |
-| **Split Config & Metadata** | `manifests/splits/split_config_snapshot.yaml`, `manifests/splits/dataset_metadata.json` | **Unavailable / Missing** |
-| **Visual Inspection Evidence** | `notebooks/02_aptos_splits_and_preprocessing.ipynb` Cells 5 & 8 outputs or saved screenshots | **Unavailable / Missing** (Cells 5 & 8 have `execution_count: null` and no saved outputs; no screenshots found in repo/artifacts) |
-| **Synthetic Calibration Doc** | `docs/DEDUP_THRESHOLD_CALIBRATION.md` | Present (synthetic benchmark only; not real APTOS data) |
+| **Recovered Evidence Report** | `docs/PHASE1_RECOVERED_EVIDENCE_REPORT.md` | **Recovered & Verified** (from saved Notebook 01 & 02 Colab outputs; no rerun) |
+| **Notebook 01 Audit Charts (3 PNGs)** | `artifacts/audit/class_distribution.png`, `dimension_distribution.png`, `sample_grid.png` | **Recovered & Verified** (SHA-256 bit-for-bit match to embedded Notebook 01 outputs) |
+| **Notebook 01 Audit JSON** | `artifacts/audit/audit_report.json` | **Missing / Not Embedded** in uploaded Notebook 01 copy |
+| **Split Manifests (ID-only)** | `manifests/splits/train_ids.csv`, `val_ids.csv`, `test_ids.csv` | **Missing / Not Embedded** in uploaded Notebook 02 copy |
+| **Split Config & Metadata** | `manifests/splits/split_config_snapshot.yaml`, `manifests/splits/dataset_metadata.json` | **Missing / Not Embedded** in uploaded Notebook 02 copy |
+| **Visual Inspection Evidence** | Notebook 02 Cells 5 & 8 outputs or saved screenshots | **Missing / Not Saved** (`outputs = []` in uploaded executed Notebook 02; repository copy preserves `DUPLICATE_GROUPING_VALIDATED = False`) |
+| **Synthetic Calibration Doc** | `docs/DEDUP_THRESHOLD_CALIBRATION.md` | Present (synthetic 425-pair benchmark only; separated from real APTOS results) |
 
 ## Expected Files Once Real Colab Validation Outputs Are Added
 
-Once `notebooks/02_aptos_splits_and_preprocessing.ipynb` is validated on the real APTOS 2019 archive (3,662 labelled rows in `train.csv`), `export_reproducible_id_manifests()` writes:
+Once the actual files exported by `export_reproducible_id_manifests()` are retrieved from Colab, this directory will hold:
 
 - `train_ids.csv` — columns: `id_code,diagnosis,split,dup_group_id`
 - `val_ids.csv` — columns: `id_code,diagnosis,split,dup_group_id`
@@ -32,4 +40,4 @@ Once `notebooks/02_aptos_splits_and_preprocessing.ipynb` is validated on the rea
 
 ## Current Closure Decision
 
-- **Phase 1: NOT COMPLETE** — Code, synthetic tests, and the Cell 6 manual-confirmation safeguard (`DUPLICATE_GROUPING_VALIDATED = False`) are verified, but real APTOS audit outputs, visual-inspection evidence, and the five ID-only split manifests are missing from the repository/workspace. No synthetic or fabricated APTOS manifests are committed here.
+- **Phase 1: PARTIALLY RECOVERED / NOT FULLY COMPLETE** — Real APTOS 2019 audit results, 3 original audit charts, verified two-stage duplicate diagnostics, reconciled split counts (`2,618 / 518 / 526`), train-only class weights, and train-only RGB statistics are recovered and documented in `docs/PHASE1_RECOVERED_EVIDENCE_REPORT.md`. However, `artifacts/audit/audit_report.json`, the 5 ID-only manifest files (`train_ids.csv`, `val_ids.csv`, `test_ids.csv`, `split_config_snapshot.yaml`, `dataset_metadata.json`), and Notebook 02 Cells 5 & 8 visual-inspection images were not embedded in the uploaded executed notebooks and remain missing. No synthetic or fabricated manifests are committed here.

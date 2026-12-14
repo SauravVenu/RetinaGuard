@@ -48,6 +48,11 @@ val_images/
 # =========================
 artifacts/*
 !artifacts/.gitkeep
+!artifacts/audit/
+artifacts/audit/*
+!artifacts/audit/class_distribution.png
+!artifacts/audit/dimension_distribution.png
+!artifacts/audit/sample_grid.png
 checkpoints/
 models/
 weights/
