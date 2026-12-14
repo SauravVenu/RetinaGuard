@@ -133,3 +133,19 @@ def test_export_missing_phase1_bundle_and_validate_end_to_end(tmp_path: Path) ->
     assert json.loads((repo / "artifacts/audit/audit_report.json").read_text(encoding="utf-8"))[
         "csv_validation"
     ]["valid_labelled_rows"] == 30
+    meta = json.loads((repo / "manifests/splits/dataset_metadata.json").read_text(encoding="utf-8"))
+    assert meta["provenance"]["mode"] == "reproducible_regeneration"
+
+    # Strict validation MUST fail loudly if authoritative APTOS counts (3662) do not match.
+    import pytest
+
+    with pytest.raises(RuntimeError, match="Phase 1 deliverable validation FAILED"):
+        export_missing_phase1_bundle(
+            source_path=aptos_zip,
+            repo_root=repo,
+            bundle_path=tmp_path / "should_not_exist.zip",
+            allow_kaggle_download=False,
+            check_authoritative_aptos=True,
+            strict_validation=True,
+        )
+    assert not (tmp_path / "should_not_exist.zip").exists()

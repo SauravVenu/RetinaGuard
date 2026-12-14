@@ -228,12 +228,21 @@ def validate_phase1_artifacts(
                         for item in audit_data["class_distribution"].get("per_class", [])
                     }
                     exact_grps = audit_data["duplicates"].get("exact_duplicate_group_count")
+                    near_grps = audit_data["duplicates"].get("near_duplicate_group_count")
+                    near_imgs = audit_data["duplicates"].get("near_duplicate_image_count")
+                    missing_imgs = audit_data["image_integrity"].get("missing_image_count")
+                    corrupt_imgs = audit_data["image_integrity"].get("corrupted_image_count")
+                    audit_errs_before = len(errors)
                     if valid_rows != AUTHORITATIVE_APTOS_EVIDENCE["total_labelled_rows"]:
                         errors.append(
                             f"audit_report.json valid_labelled_rows={valid_rows} != 3662"
                         )
                     if test_rows != AUTHORITATIVE_APTOS_EVIDENCE["competition_test_rows"]:
                         errors.append(f"audit_report.json test_csv rows={test_rows} != 1928")
+                    if missing_imgs != 0 or corrupt_imgs != 0:
+                        errors.append(
+                            f"audit_report.json integrity mismatch: missing={missing_imgs}, corrupted={corrupt_imgs}"
+                        )
                     if per_cls != AUTHORITATIVE_APTOS_EVIDENCE["class_counts"]:
                         errors.append(
                             f"audit_report.json class_counts={per_cls} != {AUTHORITATIVE_APTOS_EVIDENCE['class_counts']}"
@@ -242,7 +251,15 @@ def validate_phase1_artifacts(
                         errors.append(
                             f"audit_report.json exact_duplicate_group_count={exact_grps} != 123"
                         )
-                    if not errors:
+                    if near_grps != AUTHORITATIVE_APTOS_EVIDENCE["baseline_near_duplicate_groups"]:
+                        errors.append(
+                            f"audit_report.json near_duplicate_group_count={near_grps} != 149"
+                        )
+                    if near_imgs != AUTHORITATIVE_APTOS_EVIDENCE["baseline_near_duplicate_images"]:
+                        errors.append(
+                            f"audit_report.json near_duplicate_image_count={near_imgs} != 2496"
+                        )
+                    if len(errors) == audit_errs_before:
                         passed.append("audit_report.json reconciled with recovered Notebook 01")
         except Exception as exc:
             errors.append(f"audit_report.json parse failed: {exc}")
@@ -380,7 +397,44 @@ def validate_phase1_artifacts(
             if not meta.get("accounting", {}).get("reconciled", False):
                 errors.append("dataset_metadata.json accounting.reconciled is not True")
             else:
-                passed.append("dataset_metadata.json valid and reconciled=True")
+                meta_errs_before = len(errors)
+                if check_authoritative_aptos:
+                    dedup_m = meta.get("dedup_diagnostics", {})
+                    for key, expected_key in (
+                        ("exact_duplicate_groups", "exact_duplicate_groups"),
+                        ("multi_image_duplicate_groups", "multi_image_duplicate_groups"),
+                        ("images_in_duplicate_groups", "images_in_duplicate_groups"),
+                        ("max_group_size", "max_group_size"),
+                        ("label_conflict_group_count", "label_conflict_group_count"),
+                    ):
+                        got_v = dedup_m.get(key)
+                        exp_v = AUTHORITATIVE_APTOS_EVIDENCE[expected_key]
+                        if got_v != exp_v:
+                            errors.append(f"dataset_metadata.json dedup.{key}={got_v} != {exp_v}")
+                    weights_m = meta.get("train_only_class_weights", {})
+                    for g_key, exp_w in AUTHORITATIVE_APTOS_EVIDENCE["train_only_class_weights"].items():
+                        got_w = weights_m.get(g_key)
+                        if got_w is None or abs(float(got_w) - exp_w) > 1e-4:
+                            errors.append(
+                                f"dataset_metadata.json class_weight[{g_key}]={got_w} != {exp_w}"
+                            )
+                    rgb_m = meta.get("train_only_channel_stats") or {}
+                    for stat_key, exp_key in (
+                        ("mean", "train_only_rgb_mean"),
+                        ("std", "train_only_rgb_std"),
+                    ):
+                        got_vec = rgb_m.get(stat_key)
+                        exp_vec = AUTHORITATIVE_APTOS_EVIDENCE[exp_key]
+                        if (
+                            not isinstance(got_vec, list)
+                            or len(got_vec) != 3
+                            or any(abs(float(a) - b) > 1e-4 for a, b in zip(got_vec, exp_vec))
+                        ):
+                            errors.append(
+                                f"dataset_metadata.json train_only_channel_stats.{stat_key}={got_vec} != {exp_vec}"
+                            )
+                if len(errors) == meta_errs_before:
+                    passed.append("dataset_metadata.json valid, reconciled, and stats verified")
         except Exception as exc:
             errors.append(f"dataset_metadata.json parse failed: {exc}")
 
@@ -608,13 +662,17 @@ def export_missing_phase1_bundle(
     *,
     allow_kaggle_download: bool = True,
     check_authoritative_aptos: bool = True,
+    strict_validation: bool = True,
 ) -> dict[str, Any]:
     """Generate ONLY missing Phase 1 artifacts against APTOS and zip them cleanly.
 
     Preserves the 3 already-recovered audit charts in ``artifacts/audit/`` and
     leaves ``notebooks/02_aptos_splits_and_preprocessing.ipynb`` untouched.
+    Raises ``RuntimeError`` when ``strict_validation=True`` and any count,
+    leakage, or reconciliation check fails.
     """
     root = Path(repo_root)
+    print("[1/5] Detecting existing APTOS dataset or downloading via KAGGLE_API_TOKEN...", flush=True)
     resolved_source = resolve_or_download_aptos(
         explicit_path=source_path,
         download_dir=DEFAULT_DOWNLOAD_DIR,
@@ -622,6 +680,7 @@ def export_missing_phase1_bundle(
         extract_if_needed=False,
         allow_kaggle_download=allow_kaggle_download,
     )
+    print(f"      Active APTOS source: {resolved_source}", flush=True)
 
     splits_cfg = load_split_config(root / "configs" / "splits.yaml")
     prep_cfg = load_preprocessing_config(root / "configs" / "preprocessing.yaml")
@@ -634,6 +693,11 @@ def export_missing_phase1_bundle(
         (audit_dir / fname).exists()
         for fname in AUTHORITATIVE_APTOS_EVIDENCE["recovered_audit_chart_sha256"]
     )
+    print(
+        f"[2/5] Generating missing artifacts/audit/audit_report.json "
+        f"(preserve_existing_3_charts={charts_present})...",
+        flush=True,
+    )
     run_aptos_audit(
         source_path=resolved_source,
         output_dir=audit_dir,
@@ -642,6 +706,11 @@ def export_missing_phase1_bundle(
     )
 
     # 2. Generate verified splits, runtime manifests, and ID-only manifests.
+    print(
+        "[3/5] Running verified two-stage dedup + StratifiedGroupKFold (seed=42) "
+        "+ train-only class weights & RGB stats...",
+        flush=True,
+    )
     records, summary = create_leakage_resistant_splits(
         source_path=resolved_source,
         split_config=splits_cfg,
@@ -660,7 +729,21 @@ def export_missing_phase1_bundle(
         real_dataset_validated=True,
     )
 
+    # Record explicit regeneration provenance inside dataset_metadata.json.
+    meta_path = saved_id_only["dataset_metadata_json"]
+    meta_obj = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta_obj["provenance"] = {
+        "mode": "reproducible_regeneration",
+        "generator": "ml.preprocessing.phase1_closure.export_missing_phase1_bundle",
+        "source_type": "zip" if resolved_source.is_file() else "directory",
+        "seed": splits_cfg.seed,
+        "split_method": summary["split_method"],
+        "authoritative_reference": "docs/PHASE1_RECOVERED_EVIDENCE_REPORT.md",
+    }
+    meta_path.write_text(json.dumps(meta_obj, indent=2), encoding="utf-8")
+
     # 3. Persist Cell 5 & Cell 8 visual inspection PNG panels.
+    print("[4/5] Saving Cell 5 & Cell 8 visual-inspection PNG panels...", flush=True)
     saved_visuals = save_visual_inspection_panels(
         source_path=resolved_source,
         records=records,
@@ -671,13 +754,20 @@ def export_missing_phase1_bundle(
         output_dir=runtime_dir,
     )
 
-    # 4. Validate every deliverable automatically.
+    # 4. Validate every deliverable automatically (never silently accept mismatches).
+    print("[5/5] Validating all 14 generated deliverables against recovered real APTOS evidence...", flush=True)
     validation = validate_phase1_artifacts(
         repo_root=root,
         check_authoritative_aptos=check_authoritative_aptos,
         require_runtime_splits=True,
         require_visual_evidence=True,
     )
+    if strict_validation and not validation["phase1_complete"]:
+        raise RuntimeError(
+            "Phase 1 deliverable validation FAILED (refusing to package mismatched outputs).\n"
+            f"Missing files: {validation['missing_files']}\n"
+            f"Errors: {validation['errors']}"
+        )
 
     # 5. Bundle ONLY lightweight deliverables (never raw APTOS images or weights).
     files_to_bundle = [
