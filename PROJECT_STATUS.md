@@ -1,7 +1,7 @@
 # RetinaGuard — Project Status
 
 **Last Updated:** 2026-12-14  
-**Phase:** Phase 1 — APTOS 2019 Dataset Audit Implemented (Colab Execution Pending)  
+**Phase:** Phase 1 — Data Audit, Leakage-Resistant Splits & Shared Preprocessing Complete (Colab Run Pending)  
 **Model Training Started:** No
 
 ---
@@ -12,38 +12,38 @@
   - Repository layout (`backend/`, `frontend/`, `ml/`, `notebooks/`, `configs/`, `tests/`, `docs/`, `artifacts/`), `.gitignore`, `README.md`, `docs/PROJECT_ARCHITECTURE.md`, `docs/AGENT_HANDOFF.md`.
   - Connected to `https://github.com/SauravVenu/RetinaGuard.git` on `main`.
   - Local toolchain verified: Python `3.14.11` (`pip 26.3`), Git `2.56.1.windows.2`, Node.js `v26.15.0` (`npm.cmd 11.21.3`).
-- **Dependency Verification & Local Virtual Environment:**
-  - Created gitignored `.venv` and installed minimal audit/test packages (`numpy 2.5.5`, `Pillow 13.0.0`, `matplotlib 3.11.2`, `pytest 9.2.0`).
-  - Updated `requirements.txt` upper bounds for `Pillow` (`<14.0.0`) and `pytest` (`<10.0.0`) so local Python 3.14 installs cleanly while preserving Colab compatibility.
-- **APTOS 2019 Dataset Audit Implementation:**
-  - Created reusable audit module `ml/preprocessing/aptos_audit.py` (library + CLI) that inspects an existing APTOS `.zip` archive directly (without re-downloading or extracting GBs of PNGs) or an extracted directory:
-    - Inspects archive inventory and confirms competition `test.csv` lacks ground-truth labels (internal train/val/test splits must come strictly from labelled `train.csv`).
-    - Validates `train.csv` columns, missing IDs/labels, invalid grades, duplicate IDs, and verifies absence of patient-ID columns (explicitly avoiding false patient-level split claims).
-    - Analyzes five-class ICDR severity distribution (`0–4`) and imbalance ratio.
-    - Checks missing images, orphan images, corrupted/unreadable images (full pixel decode), dimensions, and color modes.
-    - Detects exact duplicates (SHA-256) and perceptual near-duplicates (64-bit dHash + vectorized NumPy Hamming distance + Union-Find), flagging groups with conflicting diagnosis labels.
-    - Generates `audit_report.json`, `class_distribution.png`, `dimension_distribution.png`, and `sample_grid.png` into gitignored `artifacts/audit/` (or configurable Colab/Drive path).
-  - Created Colab-ready notebook `notebooks/01_aptos_dataset_audit.ipynb` with Google Drive mounting, automatic repo sync, configurable `APTOS_SOURCE_PATH` (reusing existing Colab ZIP/folder without re-downloading), structured audit output, and inline chart/sample rendering.
-  - Created and executed local unit test suite `tests/test_aptos_audit.py` (`6 passed` via `.venv\Scripts\python.exe -m pytest tests/test_aptos_audit.py -v`) using synthetic fundus PNGs packed into temporary ZIP archives and directories, plus notebook JSON/AST syntax validation and CLI `--help` verification.
+- **APTOS 2019 Dataset Audit (`50b0105`):**
+  - Reusable audit module `ml/preprocessing/aptos_audit.py` + Colab notebook `notebooks/01_aptos_dataset_audit.ipynb` + synthetic tests `tests/test_aptos_audit.py`.
+- **Leakage-Resistant Split Generator & Split Isolation:**
+  - `configs/splits.yaml` — reproducible seed (`42`), `70/15/15` split ratios, 64-bit dHash grouping (`near_dup_hamming_threshold: 4`), gitignored output (`artifacts/splits`).
+  - `ml/preprocessing/isolation.py` — strict zero-leakage assertions across `train`/`val`/`test` (`id_code`, `dup_group_id`, `sha256`, exact `dhash`), external validation isolation checks (`assert_external_isolation` for IDRiD/Messidor-2), and strictly train-only balanced class weights (`compute_train_class_weights`) & RGB channel stats (`compute_train_channel_stats`).
+  - `ml/preprocessing/splits.py` — duplicate-group-aware stratified splitting strictly from labelled APTOS `train.csv` (reusing existing `.zip` or extracted directory without re-downloading), Union-Find grouping of exact SHA-256 + near-duplicate dHash pairs, reproducible `StratifiedGroupKFold` with deterministic NumPy group-stratified fallback, transparent reporting of class distributions and stratification limitations (explicitly noting APTOS lacks patient IDs), and manifest export (`all_splits.csv`, `train.csv`, `val.csv`, `test.csv`, `split_summary.json`).
+- **Shared OpenCV Fundus Preprocessing & Non-Blocking Quality Warnings:**
+  - `configs/preprocessing.yaml` — EfficientNet-B0 `224x224` target size, border crop & Ben Graham + CLAHE normalization parameters, and OpenCV image-quality thresholds.
+  - `ml/preprocessing/fundus.py` — deterministic border cropping (centered square padding preserving circular fundus geometry), resizing, and illumination/contrast normalization (`ben_graham_clahe`, `clahe`, `none`).
+  - `ml/preprocessing/quality.py` — non-blocking OpenCV quality heuristics (Laplacian blur inside fundus mask, mean brightness & dark/bright clipping ratios, circular fundus FOV coverage/circularity) returning JSON-serializable warnings with `allow_grading=True` always.
+- **Colab Runner & Local Verification:**
+  - `notebooks/02_aptos_splits_and_preprocessing.ipynb` — Colab-ready runner with Google Drive mount, repo sync, configurable `APTOS_SOURCE_PATH`, manifest export to gitignored `artifacts/splits`, and inline raw-vs-preprocessed + quality warning visual preview.
+  - Updated `requirements.txt` (`opencv-python-headless<6.0.0`, `Pillow<14.0.0`, `pytest<10.0.0`) for Python 3.14 + Colab compatibility.
+  - Local `pytest tests/ -v` verified **16 passed** across `test_aptos_audit.py`, `test_preprocessing_and_quality.py`, and `test_splits_and_isolation.py` (synthetic datasets only).
 
 ---
 
 ## Requires Execution in Google Colab
 
-- Run `notebooks/01_aptos_dataset_audit.ipynb` in Google Colab against the existing APTOS 2019 ZIP archive (or Drive directory) to obtain real dataset counts, corruption status, resolution distribution, and exact/near-duplicate + label-conflict findings. Local tests verified the pipeline on synthetic ZIP archives only; real APTOS metrics have not yet been recorded.
+1. Run `notebooks/01_aptos_dataset_audit.ipynb` against the existing APTOS 2019 archive in Colab/Drive to record real dataset counts, corruption status, resolutions, and exact/near-duplicate + label-conflict findings.
+2. Run `notebooks/02_aptos_splits_and_preprocessing.ipynb` against the existing APTOS 2019 archive to generate the real `train.csv` / `val.csv` / `test.csv` / `split_summary.json` manifests (persisted in Drive or gitignored `artifacts/splits/`), train-only class weights, and train-only RGB channel stats before Phase 2 EfficientNet-B0 training.
 
 ---
 
-## Blockers & Notes
+## Notes & Environment Observations
 
-- **No local code blockers.**
-- **Local environment notes:**
-  - PowerShell blocks `npm.ps1`; use `npm.cmd` in PowerShell for frontend commands.
-  - Repository is public — keep `artifacts/`, `.venv/`, datasets, `.env`, and model weights strictly out of Git.
+- Local Windows Application Control blocked `scikit-learn`'s Cython `_isfinite` DLL on Python 3.14; `ml/preprocessing/splits.py` imports `StratifiedGroupKFold` lazily and falls back cleanly to our deterministic NumPy group-stratified allocator locally while using `StratifiedGroupKFold` automatically in Google Colab Linux.
+- PowerShell blocks `npm.ps1`; use `npm.cmd` for frontend commands.
+- Repository is public — keep `artifacts/`, `.venv/`, datasets, `.env`, and model weights strictly out of Git.
 
 ---
 
 ## Next Implementation Task
 
-1. Run `notebooks/01_aptos_dataset_audit.ipynb` in Google Colab against the existing APTOS 2019 archive to capture the real dataset audit findings.
-2. Implement the leakage-resistant stratified `train`/`val`/`test` split generator strictly from labelled APTOS `train.csv` (grouping exact & near-duplicates before splitting, enforcing split isolation and train-only stats/class weights) alongside the shared OpenCV fundus preprocessing and non-blocking image-quality heuristics (`ml/preprocessing/`).
+- Phase 2 (ML Training): Implement the modular PyTorch **EfficientNet-B0 five-class** training pipeline (`ml/training/`) with class-imbalance handling (train-only class weights / focal loss), YAML config, reproducible seeding, validation-only checkpoint selection, and a thin Colab training notebook (`notebooks/03_train_efficientnet_b0.ipynb`).

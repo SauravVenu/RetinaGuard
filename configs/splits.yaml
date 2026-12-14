@@ -1,0 +1,23 @@
+# RetinaGuard APTOS 2019 leakage-resistant split configuration
+# Source: labelled APTOS 2019 train.csv ONLY (public competition test.csv has no labels).
+
+seed: 42
+
+ratios:
+  train: 0.70
+  val: 0.15
+  test: 0.15
+
+dedup:
+  # 64-bit perceptual difference hash (8x8 horizontal gradient bits)
+  dhash_size: 8
+  # Images within this Hamming distance (or identical SHA-256) are grouped
+  # into the same dup_group_id so no duplicate group crosses split boundaries.
+  near_dup_hamming_threshold: 4
+
+# Written under gitignored artifacts/ by default — never commit split manifests
+# containing dataset metadata/paths into tracked source directories.
+output_dir: "artifacts/splits"
+
+# Compute RGB channel mean/std strictly on preprocessed training images only.
+compute_channel_stats: true

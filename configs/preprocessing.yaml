@@ -1,0 +1,29 @@
+# RetinaGuard shared OpenCV fundus preprocessing & non-blocking quality checks
+# Shared identically between Google Colab training and local FastAPI inference.
+
+preprocessing:
+  # Primary EfficientNet-B0 input resolution
+  target_size: 224
+  # Grayscale intensity threshold used to separate retinal disc from black border
+  border_threshold: 10
+  # Minimum foreground bounding-box fraction before falling back to full frame
+  min_crop_fraction: 0.25
+  # Options: "ben_graham_clahe" (default), "clahe", "none"
+  normalization_method: "ben_graham_clahe"
+  # Gaussian sigma = max(1.0, target_size * ben_graham_sigma_ratio)
+  ben_graham_sigma_ratio: 0.033
+  clahe_clip_limit: 2.0
+  clahe_tile_grid_size: 8
+  # Guard against decompression bombs or oversized inputs (~6300x6300 max)
+  max_input_pixels: 40000000
+
+quality:
+  # Non-blocking OpenCV heuristic thresholds (warnings only; allow_grading=True always)
+  min_laplacian_variance: 45.0
+  min_mean_brightness: 35.0
+  max_mean_brightness: 215.0
+  max_dark_pixel_ratio: 0.35
+  max_bright_pixel_ratio: 0.25
+  min_fov_area_ratio: 0.20
+  max_fov_area_ratio: 0.98
+  min_circularity: 0.45
