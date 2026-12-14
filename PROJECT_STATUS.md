@@ -1,60 +1,49 @@
 # RetinaGuard — Project Status
 
-**Last Updated:** 2026-12-13  
-**Phase:** Initial Workspace & GitHub Setup Complete  
+**Last Updated:** 2026-12-14  
+**Phase:** Phase 1 — APTOS 2019 Dataset Audit Implemented (Colab Execution Pending)  
 **Model Training Started:** No
 
 ---
 
 ## Completed Work
 
-- **Project Directory Structure Created & Preserved:**
-  - `backend/` (`backend/__init__.py`)
-  - `frontend/` (`frontend/package.json`)
-  - `ml/` (`ml/__init__.py`) with subpackages `preprocessing/`, `training/`, `evaluation/`, `explainability/`, `inference/` (each with `__init__.py`)
-  - `notebooks/`, `configs/`, `tests/`, `artifacts/` (each with `.gitkeep`)
-  - `docs/` (`PROJECT_ARCHITECTURE.md`, `AGENT_HANDOFF.md`)
-- **Core Documentation, Ignore Rules & Minimal Dependencies:**
-  - `README.md`, `PROJECT_STATUS.md`, `docs/PROJECT_ARCHITECTURE.md`, `docs/AGENT_HANDOFF.md`
-  - `.gitignore` excluding datasets, credentials, `.env` files, caches, and large model weights
-  - `requirements.txt` (PyTorch, Torchvision, OpenCV, NumPy, Pillow, scikit-learn, Matplotlib, FastAPI, Uvicorn, Pydantic, PyYAML, Pytest, HTTPX)
-  - `frontend/package.json` (Next.js 14, React 18, TypeScript)
-- **Toolchain Verified:**
-  - Python `3.14.11` (`pip 26.3`)
-  - Git `2.56.1.windows.2`
-  - Node.js `v26.15.0` (`npm.cmd 11.21.3`)
-- **Git Initialized, Verified & Pushed to GitHub:**
-  - Initialized repository on branch `main` (`git init -b main`) with repo-local author `SauravVenu <SauravVenu@users.noreply.github.com>`.
-  - Connected `origin` remote to `https://github.com/SauravVenu/RetinaGuard.git` (public repository).
-  - Verified `.gitignore` exclusions via `git check-ignore -v` across `.env`, `.env.local`, `kaggle.json`, `credentials.json`, `secret.key`, `data/`, `datasets/`, `aptos2019/`, `train_images/`, `artifacts/best_model.pth`, `checkpoints/`, `*.pt`, `*.onnx`, `__pycache__/`, `.venv/`, `frontend/node_modules/`, `frontend/.next/`, and `.ipynb_checkpoints/`.
-  - Confirmed only the 18 initial project files were committed (no datasets, credentials, `.env` files, or model weights).
-  - Pushed initial commit `8a3f2a4` to `origin/main` (`main` set up to track `origin/main`).
+- **Workspace, Architecture & GitHub Setup:**
+  - Repository layout (`backend/`, `frontend/`, `ml/`, `notebooks/`, `configs/`, `tests/`, `docs/`, `artifacts/`), `.gitignore`, `README.md`, `docs/PROJECT_ARCHITECTURE.md`, `docs/AGENT_HANDOFF.md`.
+  - Connected to `https://github.com/SauravVenu/RetinaGuard.git` on `main`.
+  - Local toolchain verified: Python `3.14.11` (`pip 26.3`), Git `2.56.1.windows.2`, Node.js `v26.15.0` (`npm.cmd 11.21.3`).
+- **Dependency Verification & Local Virtual Environment:**
+  - Created gitignored `.venv` and installed minimal audit/test packages (`numpy 2.5.5`, `Pillow 13.0.0`, `matplotlib 3.11.2`, `pytest 9.2.0`).
+  - Updated `requirements.txt` upper bounds for `Pillow` (`<14.0.0`) and `pytest` (`<10.0.0`) so local Python 3.14 installs cleanly while preserving Colab compatibility.
+- **APTOS 2019 Dataset Audit Implementation:**
+  - Created reusable audit module `ml/preprocessing/aptos_audit.py` (library + CLI) that inspects an existing APTOS `.zip` archive directly (without re-downloading or extracting GBs of PNGs) or an extracted directory:
+    - Inspects archive inventory and confirms competition `test.csv` lacks ground-truth labels (internal train/val/test splits must come strictly from labelled `train.csv`).
+    - Validates `train.csv` columns, missing IDs/labels, invalid grades, duplicate IDs, and verifies absence of patient-ID columns (explicitly avoiding false patient-level split claims).
+    - Analyzes five-class ICDR severity distribution (`0–4`) and imbalance ratio.
+    - Checks missing images, orphan images, corrupted/unreadable images (full pixel decode), dimensions, and color modes.
+    - Detects exact duplicates (SHA-256) and perceptual near-duplicates (64-bit dHash + vectorized NumPy Hamming distance + Union-Find), flagging groups with conflicting diagnosis labels.
+    - Generates `audit_report.json`, `class_distribution.png`, `dimension_distribution.png`, and `sample_grid.png` into gitignored `artifacts/audit/` (or configurable Colab/Drive path).
+  - Created Colab-ready notebook `notebooks/01_aptos_dataset_audit.ipynb` with Google Drive mounting, automatic repo sync, configurable `APTOS_SOURCE_PATH` (reusing existing Colab ZIP/folder without re-downloading), structured audit output, and inline chart/sample rendering.
+  - Created and executed local unit test suite `tests/test_aptos_audit.py` (`6 passed` via `.venv\Scripts\python.exe -m pytest tests/test_aptos_audit.py -v`) using synthetic fundus PNGs packed into temporary ZIP archives and directories, plus notebook JSON/AST syntax validation and CLI `--help` verification.
 
 ---
 
-## Verified Environment Inspection
+## Requires Execution in Google Colab
 
-| Tool | Status | Verified Version / Notes |
-| --- | --- | --- |
-| Python | Available | `Python 3.14.11` (`pip 26.3`) |
-| Git | Available | `git version 2.56.1.windows.2` (`credential.helper=manager`) |
-| Node.js | Available | `v26.15.0` |
-| npm | Available via `npm.cmd` | `11.21.3` (`npm.ps1` blocked by PowerShell ExecutionPolicy) |
-| GitHub CLI (`gh`) | Not installed | Not required for HTTPS `git push` via Git Credential Manager |
+- Run `notebooks/01_aptos_dataset_audit.ipynb` in Google Colab against the existing APTOS 2019 ZIP archive (or Drive directory) to obtain real dataset counts, corruption status, resolution distribution, and exact/near-duplicate + label-conflict findings. Local tests verified the pipeline on synthetic ZIP archives only; real APTOS metrics have not yet been recorded.
 
 ---
 
 ## Blockers & Notes
 
-- **No active blockers for initial setup.**
-- **Minor environment notes for upcoming setup:**
-  - In Windows PowerShell, `npm.ps1` is blocked by the system ExecutionPolicy; use `npm.cmd` (e.g., `npm.cmd install`) or update the CurrentUser ExecutionPolicy.
-  - Repo-local Git identity was configured as `SauravVenu <SauravVenu@users.noreply.github.com>` because no global Git `user.name`/`user.email` was set; update it anytime if you prefer a different commit author.
-  - Because the repository is public, keep strict adherence to `.gitignore` and never commit datasets, credentials, `.env` files, or model weights.
+- **No local code blockers.**
+- **Local environment notes:**
+  - PowerShell blocks `npm.ps1`; use `npm.cmd` in PowerShell for frontend commands.
+  - Repository is public — keep `artifacts/`, `.venv/`, datasets, `.env`, and model weights strictly out of Git.
 
 ---
 
-## Next Task
+## Next Implementation Task
 
-1. Set up the local Python virtual environment (`.venv`) and install `requirements.txt` (verify PyTorch wheel availability on Python 3.14), and run `npm.cmd install` inside `frontend/`.
-2. Implement the `ml/preprocessing/` baseline and synthetic-image unit tests in `tests/` (without downloading APTOS locally).
+1. Run `notebooks/01_aptos_dataset_audit.ipynb` in Google Colab against the existing APTOS 2019 archive to capture the real dataset audit findings.
+2. Implement the leakage-resistant stratified `train`/`val`/`test` split generator strictly from labelled APTOS `train.csv` (grouping exact & near-duplicates before splitting, enforcing split isolation and train-only stats/class weights) alongside the shared OpenCV fundus preprocessing and non-blocking image-quality heuristics (`ml/preprocessing/`).
