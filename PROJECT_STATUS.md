@@ -10,7 +10,7 @@
 
 | Phase | Code Implemented | Locally Tested (Synthetic / Integration) | Real Colab Dataset / GPU Validated |
 | --- | --- | --- | --- |
-| **1. Dataset Preparation & Validation** | Yes (`aptos_audit.py`, `colab_data.py`, `fundus.py`, `quality.py`, `dedup.py`, `isolation.py`, `splits.py`, Notebooks 01 & 02) | Yes (`29 passed` across Phase 1 suites) | **Pending** (run Notebook 02 in Colab to generate & visually inspect real 3,662-row `manifests/splits/`) |
+| **1. Dataset Preparation & Validation** | Yes (`aptos_audit.py`, `colab_data.py`, `fundus.py`, `quality.py`, `dedup.py`, `isolation.py`, `splits.py`, Notebooks 01 & 02; Notebook 02 Cell 6 safeguard set to `DUPLICATE_GROUPING_VALIDATED = False`) | Yes (`29 passed` across Phase 1 synthetic suites) | **NOT COMPLETE** (Notebook 01 retained as completed without rerun, but real `artifacts/audit/` reports/charts, Notebook 02 Cells 5 & 8 visual-inspection outputs, and the 5 real `manifests/splits/` files are missing from the repo/workspace; APTOS lacks patient IDs so splits are duplicate-group-aware, not guaranteed patient-level) |
 | **2. Model Development** | Yes (`ml/training/model.py`, `transforms.py`, `dataset.py`, `configs/model_training.yaml`) | Yes (`test_phase2_model.py`: 3/3 passed) | Ready for Colab GPU |
 | **3. Model Training & Optimisation** | Yes (`ml/training/trainer.py`, Notebook 03) | Yes (1-epoch train + checkpoint resume verified on synthetic ZIP) | **Pending** (run Notebook 03 on Colab GPU) |
 | **4. Evaluation & External Validation** | Yes (`ml/evaluation/metrics.py`, `evaluator.py`, `external.py`) | Yes (internal test + synthetic IDRiD + unavailable Messidor-2 verified) | **Pending** (real APTOS test + accessible IDRiD/Messidor-2 in Colab) |
