@@ -11,8 +11,8 @@ See: .planning/PROJECT.md (updated 2026-12-14)
 
 Phase: 1 of 4 (Leakage-Free Data Pipeline & Quality-Checked Preprocessing)
 Plan: 0 of 2 in current phase
-Status: Ready to plan
-Last activity: 2026-12-14 — Project initialized (PROJECT.md, config.json, REQUIREMENTS.md, ROADMAP.md)
+Status: Planning
+Last activity: 2026-12-14 — Roadmap & requirements updated with approval corrections; planning Phase 1
 
 Progress: [░░░░░░░░░░] 0%
 
@@ -46,9 +46,9 @@ Decisions are logged in PROJECT.md Key Decisions table.
 Recent decisions affecting current work:
 
 - [Init]: OpenCV heuristics (blur, brightness/exposure, fundus FOV) warn on poor quality without blocking grading.
-- [Init]: Perceptual-hash duplicate grouping on APTOS + strict split isolation mandatory before stratified splitting.
-- [Init]: EfficientNet-B0/B2 in Colab with class-weighted/focal loss + 5-class vs ordinal/QWK-tuned head comparison.
-- [Init]: Parameterized external validation scripts ready for IDRiD & Messidor-2, run on whichever is available in Colab/Drive.
+- [Init]: Perceptual-hash duplicate grouping strictly on labelled APTOS `train.csv` (public test labels unavailable) to create held-out train/val/test splits.
+- [Init]: Primary EfficientNet-B0 five-class classifier in Colab with class-weighted/focal loss (EfficientNet-B2 & ordinal/QWK approaches optional).
+- [Init]: Independent external validation scripts for IDRiD & Messidor-2, evaluated on whichever is accessible with usable labels and reported separately.
 - [Init]: Localhost FastAPI + Next.js single-image screening UI (with Grad-CAM + confidence/uncertainty flagging) is the Day-10 target.
 
 ### Pending Todos

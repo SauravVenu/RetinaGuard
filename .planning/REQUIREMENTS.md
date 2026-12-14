@@ -9,17 +9,17 @@ Requirements for the 10-day initial release (localhost demo + Colab GPU training
 
 ### Data & Preprocessing
 
-- [ ] **DATA-01**: Dataset splitter groups perceptual-hash near-duplicates in APTOS 2019 before stratified train/val/test partitioning so no near-duplicate pair crosses split boundaries
-- [ ] **DATA-02**: Training and evaluation pipelines enforce strict split isolation so normalization statistics, class weights, and QWK threshold tuning are fit exclusively on train/val splits and never on internal test or external datasets
+- [ ] **DATA-01**: Dataset splitter reads the labelled APTOS 2019 `train.csv` (since public competition test labels are unavailable) and groups perceptual-hash near-duplicates prior to stratified train/val/test partitioning so no near-duplicate pair crosses split boundaries
+- [ ] **DATA-02**: Training and evaluation pipelines enforce strict split isolation so normalization statistics and class weights are fit exclusively on the training split (and model selection uses only validation), never touching the held-out labelled APTOS test split or external datasets
 - [ ] **DATA-03**: Shared OpenCV fundus preprocessing pipeline performs border cropping, lighting/contrast normalization, and resizing identically across Colab training and local inference
 - [ ] **DATA-04**: OpenCV image-quality assessor evaluates blur (Laplacian variance), brightness/exposure, and circular fundus FOV, returning actionable quality warnings without blocking grading
 
 ### Modeling & Honest Evaluation
 
-- [ ] **ML-01**: Reproducible Google Colab training pipeline trains EfficientNet-B0/B2 backbones with class-weighted or focal loss, fixed seeds, YAML configs, and checkpoint export to Colab/Drive (never Git)
-- [ ] **ML-02**: Experiment pipeline compares a standard 5-class classification head against an ordinal / QWK-tuned threshold head on the validation split to select the best-generalizing formulation
-- [ ] **ML-03**: Internal evaluation pipeline reports accuracy, macro-F1, Quadratic Weighted Kappa (QWK), per-class precision/recall/F1, confusion matrix, and failure-case inspection artifacts on the held-out APTOS test split
-- [ ] **ML-04**: Parameterized external validation scripts evaluate frozen exported models on IDRiD and/or Messidor-2 (whichever dataset is present in Colab/Drive) and report the internal-vs-external generalization gap without tuning on external data
+- [ ] **ML-01**: Reproducible Google Colab training pipeline trains a primary EfficientNet-B0 five-class classifier with class-imbalance handling (class-weighted or focal loss), fixed seeds, YAML configs, and checkpoint export to Colab/Drive (never Git)
+- [ ] **ML-02**: Validation-driven model selection saves the best EfficientNet-B0 checkpoint strictly on the internal validation split, with modular config hooks supporting optional EfficientNet-B2, ordinal, or QWK-threshold experiments only if time and GPU budget permit
+- [ ] **ML-03**: Internal evaluation pipeline reports accuracy, macro-F1, Quadratic Weighted Kappa (QWK), per-class precision/recall/F1, confusion matrix, and failure-case inspection artifacts strictly on our held-out labelled test split derived from APTOS `train.csv`
+- [ ] **ML-04**: Parameterized external validation scripts keep IDRiD and Messidor-2 completely independent of training and model selection, evaluate whichever dataset is accessible with usable labels, and report external metrics separately alongside the internal-vs-external gap without tuning on external data
 
 ### Explainability & Uncertainty
 
@@ -41,6 +41,11 @@ Deferred beyond the 10-day v1 milestone. Tracked for future iterations.
 - **DEMO-01**: Built-in public/synthetic sample fundus gallery for one-click live demo testing
 - **DEMO-02**: In-app model evaluation dashboard visualizing APTOS vs external metrics and confusion matrices
 - **DEMO-03**: Downloadable screening summary export (JSON/PNG/PDF)
+
+### Optional ML Experiments (Time & GPU Permitting)
+
+- **EXP-01**: EfficientNet-B2 backbone comparison against the primary EfficientNet-B0 baseline
+- **EXP-02**: Ordinal classification and QWK-based threshold tuning compared against the primary five-class classifier
 
 ### Deployment & Quality Improvements
 
@@ -86,4 +91,4 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 ---
 *Requirements defined: 2026-12-14*
-*Last updated: 2026-12-14 after roadmap creation*
+*Last updated: 2026-12-14 after roadmap approval corrections*

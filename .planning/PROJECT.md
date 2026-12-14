@@ -18,13 +18,13 @@ Deliver an honest, leakage-free, explainable DR severity-grading prototype that 
 
 ### Active
 
-- [ ] Leakage-free APTOS 2019 dataset splitting using perceptual-hash near-duplicate grouping prior to stratified train/val/test partitioning
-- [ ] Strict split isolation ensuring preprocessing/normalization statistics, class weights, and QWK threshold tuning are fit exclusively on training/validation splits and never on internal test or external datasets
+- [ ] Leakage-resistant APTOS 2019 dataset splitting strictly from the labelled `train.csv` (public competition test labels are unavailable), using perceptual-hash near-duplicate grouping prior to stratified train/val/test partitioning
+- [ ] Strict split isolation ensuring normalization statistics and class weights are fit exclusively on the training split (and model selection uses only validation), never touching the held-out labelled test split or external datasets
 - [ ] Fundus preprocessing pipeline (border cropping, lighting/contrast normalization, resizing) shared identically between Colab training and local inference
 - [ ] OpenCV image-quality assessment heuristics (blur/Laplacian variance, brightness/exposure, circular fundus FOV check) that warn users on poor quality without blocking grading
-- [ ] EfficientNet-B0/B2 training pipeline in Google Colab handling class imbalance (class-weighted / focal loss) and comparing standard classification vs ordinal / QWK-tuned threshold heads
-- [ ] Comprehensive, honest evaluation reporting: accuracy, macro-F1, Quadratic Weighted Kappa (QWK), per-class precision/recall/F1, confusion matrix, failure-case analysis, and internal-vs-external generalization gap
-- [ ] Ready-to-run external validation pipelines for IDRiD and Messidor-2 executed on whichever external dataset(s) are available in Colab/Drive without touching training/tuning
+- [ ] Primary EfficientNet-B0 five-class classifier training pipeline in Google Colab handling class imbalance (class-weighted / focal loss), with EfficientNet-B2 and ordinal/QWK-based approaches kept as optional experiments if time and GPU budget permit
+- [ ] Comprehensive, honest internal evaluation reporting strictly on our held-out labelled APTOS test split: accuracy, macro-F1, Quadratic Weighted Kappa (QWK), per-class precision/recall/F1, confusion matrix, and failure-case analysis
+- [ ] Completely independent external validation pipelines for IDRiD and Messidor-2 executed on whichever dataset is accessible with usable labels, reported separately without tuning on external data
 - [ ] Grad-CAM visual explainability overlay generation aligned with the target EfficientNet convolutional layer
 - [ ] Confidence and uncertainty flagging (e.g., low top-class probability or high predictive entropy warning) returned alongside predicted grade and per-class probabilities
 - [ ] Local FastAPI backend serving health check and single-image inference (`POST /predict`) using locally placed Colab-exported weights in `artifacts/`
@@ -61,9 +61,9 @@ Deliver an honest, leakage-free, explainable DR severity-grading prototype that 
 | Decision | Rationale | Outcome |
 |----------|-----------|---------|
 | Use OpenCV heuristics (blur, brightness/exposure, fundus FOV) that warn rather than hard-reject | Fast, interpretable, fits 10-day timeline, and avoids blocking users while still surfacing poor input quality | — Pending |
-| Build parameterized external validation pipelines for IDRiD & Messidor-2; run on whichever is available in Colab/Drive | Keeps evaluation honest and unblocked if Messidor-2 access approval lags within the 10-day window | — Pending |
-| EfficientNet-B0/B2 with class-weighted/focal loss + QWK-tuned thresholds / ordinal head comparison | Strong accuracy-to-compute ratio on free Colab GPUs while directly addressing DR ordinal structure and class imbalance | — Pending |
-| Perceptual-hash duplicate grouping before stratified APTOS split + strict split isolation | Prevents known APTOS near-duplicate leakage and overly optimistic validation metrics | — Pending |
+| Build independent external validation pipelines for IDRiD & Messidor-2; evaluate whichever is accessible with usable labels and report separately | Keeps external benchmarks strictly decoupled from training/model selection and unblocked if access lags | — Pending |
+| Primary EfficientNet-B0 standard five-class classifier with class-weighted/focal loss (EfficientNet-B2 and ordinal/QWK approaches optional) | Guarantees a reproducible, working prototype within 10 days on free Colab GPU without over-scoping | — Pending |
+| Perceptual-hash duplicate grouping on labelled APTOS `train.csv` to build internal train/val/test splits (public competition test labels unavailable) | Prevents known APTOS near-duplicate leakage while providing a genuine held-out labelled internal test split | — Pending |
 | Include confidence / uncertainty flagging alongside Grad-CAM overlays | Supports honest educational screening by signaling ambiguous cases rather than presenting every prediction as certain | — Pending |
 | Target localhost FastAPI + Next.js single-image screening UI for Day 10 | Delivers a complete, inspectable end-to-end prototype without spending limited timeline on cloud ops | — Pending |
 
@@ -85,4 +85,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-14 after initialization*
+*Last updated: 2026-12-14 after roadmap approval corrections*
