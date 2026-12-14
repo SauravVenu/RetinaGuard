@@ -40,9 +40,9 @@ RETINA GUARD/
 
 ## Colab-to-Local Workflow (Summary)
 
-1. **Dataset stays in Google Colab / Drive:** The APTOS 2019 dataset is already downloaded in Colab. **Do not** download APTOS to this local repository or push it to GitHub.
-2. **Code lives in GitHub (private repo `RetinaGuard`):** Author and version preprocessing, training, evaluation, and config files locally (or sync via Git) and pull the repo inside Colab.
-3. **Train in Colab GPU:** Run training and evaluation notebooks in Colab pointing to the existing Colab/Drive APTOS directory.
+1. **Dataset stays in Google Colab runtime (never in Git or local repo):** Open `notebooks/01_aptos_dataset_audit.ipynb` or `notebooks/02_aptos_splits_and_preprocessing.ipynb` in Colab and click **Run all**. Notebooks reuse any existing APTOS archive in `/content/data/aptos2019/` (skipping downloads) and automatically recover the archive via the Colab Secret `KAGGLE_API_TOKEN` if the Colab runtime reset. Google Drive mounting is optional and disabled by default (`MOUNT_GOOGLE_DRIVE = False`). **Do not** download APTOS locally or commit datasets/credentials to GitHub.
+2. **Code lives in GitHub (`RetinaGuard`):** Author and version preprocessing, training, evaluation, and config files locally and sync into Colab automatically from the notebook setup cell.
+3. **Train in Colab GPU:** Run training and evaluation notebooks in Colab against the runtime APTOS archive/splits (strictly derived from labelled `train.csv`; competition `test.csv` has no labels).
 4. **Export lightweight artifacts to local:** Download only the exported model weights (e.g., `.pt`/`.pth`/`.onnx`), metric JSONs, and exact config snapshot into local `artifacts/` (gitignored).
 5. **Serve & inspect locally:** Run FastAPI (`backend/`) and Next.js (`frontend/`) locally against the exported model weights for end-to-end grading + explainability testing.
 

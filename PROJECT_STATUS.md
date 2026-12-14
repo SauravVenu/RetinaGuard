@@ -22,17 +22,18 @@
   - `configs/preprocessing.yaml` — EfficientNet-B0 `224x224` target size, border crop & Ben Graham + CLAHE normalization parameters, and OpenCV image-quality thresholds.
   - `ml/preprocessing/fundus.py` — deterministic border cropping (centered square padding preserving circular fundus geometry), resizing, and illumination/contrast normalization (`ben_graham_clahe`, `clahe`, `none`).
   - `ml/preprocessing/quality.py` — non-blocking OpenCV quality heuristics (Laplacian blur inside fundus mask, mean brightness & dark/bright clipping ratios, circular fundus FOV coverage/circularity) returning JSON-serializable warnings with `allow_grading=True` always.
-- **Colab Runner & Local Verification:**
-  - `notebooks/02_aptos_splits_and_preprocessing.ipynb` — Colab-ready runner with Google Drive mount, repo sync, configurable `APTOS_SOURCE_PATH`, manifest export to gitignored `artifacts/splits`, and inline raw-vs-preprocessed + quality warning visual preview.
-  - Updated `requirements.txt` (`opencv-python-headless<6.0.0`, `Pillow<14.0.0`, `pytest<10.0.0`) for Python 3.14 + Colab compatibility.
-  - Local `pytest tests/ -v` verified **16 passed** across `test_aptos_audit.py`, `test_preprocessing_and_quality.py`, and `test_splits_and_isolation.py` (synthetic datasets only).
+- **Colab One-Click Dataset Recovery & Execution Workflow:**
+  - Created `ml/preprocessing/colab_data.py` — checks existing APTOS ZIP archive or extracted folder first (reusing it with zero re-download); if missing after a Colab runtime reset, recovers `aptos2019-blindness-detection.zip` into `/content/data/aptos2019` (outside Git) using Colab Secret `KAGGLE_API_TOKEN` (supporting raw `KGAT_...`, JSON `kaggle.json`, and `username:key` formats without ever printing or exposing secrets), with clear 401/403/missing-secret error messages, optional extraction only when requested, and missing-package auto-install (`ensure_packages_installed`).
+  - Updated `notebooks/01_aptos_dataset_audit.ipynb` and `notebooks/02_aptos_splits_and_preprocessing.ipynb` for single-click **Run all** execution with Google Drive optional and disabled by default (`MOUNT_GOOGLE_DRIVE = False`).
+  - Updated `README.md` and `docs/PROJECT_ARCHITECTURE.md` to document the Colab dataset recovery workflow.
+  - Local `pytest tests/ -v` verified **25 passed** across `test_aptos_audit.py`, `test_colab_data.py`, `test_preprocessing_and_quality.py`, and `test_splits_and_isolation.py` (synthetic datasets and mocked Kaggle CLI).
 
 ---
 
 ## Requires Execution in Google Colab
 
-1. Run `notebooks/01_aptos_dataset_audit.ipynb` against the existing APTOS 2019 archive in Colab/Drive to record real dataset counts, corruption status, resolutions, and exact/near-duplicate + label-conflict findings.
-2. Run `notebooks/02_aptos_splits_and_preprocessing.ipynb` against the existing APTOS 2019 archive to generate the real `train.csv` / `val.csv` / `test.csv` / `split_summary.json` manifests (persisted in Drive or gitignored `artifacts/splits/`), train-only class weights, and train-only RGB channel stats before Phase 2 EfficientNet-B0 training.
+1. Open `notebooks/01_aptos_dataset_audit.ipynb` in Google Colab (with Notebook Access enabled for Colab Secret `KAGGLE_API_TOKEN`) and click **Run all** to download/reuse APTOS and inspect real audit counts, corruption status, resolutions, and duplicate/label-conflict groups.
+2. Open `notebooks/02_aptos_splits_and_preprocessing.ipynb` in the same Colab runtime and click **Run all** (reuses the downloaded archive automatically without re-downloading) to generate real `train.csv` / `val.csv` / `test.csv` / `split_summary.json`, train-only class weights, and train-only RGB channel stats.
 
 ---
 

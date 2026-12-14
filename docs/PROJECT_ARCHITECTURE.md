@@ -62,36 +62,37 @@ flowchart LR
 
 ## 4. Colab-to-Local Workflow
 
-APTOS 2019 is **already downloaded in Google Colab**. Never re-download APTOS locally and never commit dataset images, labels, or archives to GitHub.
+APTOS 2019 stays strictly inside the Google Colab runtime (outside the Git repo). Never download APTOS into the local repository and never commit dataset images, labels, credentials, or archives to GitHub.
 
 ### Step-by-Step Lifecycle
 
 1. **Author Code Locally (Source of Truth)**
    - Implement modular logic inside `ml/`, `configs/`, `backend/`, `frontend/`, and `tests/`.
-   - Keep Colab notebooks in `notebooks/` thin: they should import and run `ml/` modules rather than duplicating training code.
-   - Commit and push only code, configs, tests, and docs to the private `RetinaGuard` GitHub repository.
+   - Keep Colab notebooks in `notebooks/` thin: they import and run `ml/` modules rather than duplicating pipeline code.
+   - Commit and push only code, configs, tests, and docs to the `RetinaGuard` GitHub repository.
 
-2. **Sync Code Into Colab**
-   - In Google Colab, authenticate via a fine-grained GitHub PAT (stored in Colab Secrets — never hardcoded in notebooks) or SSH deploy key.
-   - Clone or `git pull` the `RetinaGuard` private repo into `/content/RetinaGuard`.
-   - Install any extra packages if missing (`pip install -r requirements.txt`, keeping Colab's preinstalled CUDA-enabled `torch`/`torchvision` when compatible).
+2. **One-Click Sync & Dataset Recovery in Colab (`Run all`)**
+   - Open `notebooks/01_aptos_dataset_audit.ipynb` or `notebooks/02_aptos_splits_and_preprocessing.ipynb` in Colab and click **Run all**.
+   - Google Drive mounting is optional and **disabled by default** (`MOUNT_GOOGLE_DRIVE = False`).
+   - Notebooks clone/pull `RetinaGuard` into `/content/RetinaGuard` and install only missing Python packages via `ml.preprocessing.colab_data.ensure_packages_installed`.
+   - `ml.preprocessing.colab_data.resolve_or_download_aptos` first checks for an existing APTOS ZIP archive or extracted folder (reusing it immediately without re-downloading). If the Colab runtime has reset and the archive is missing, it downloads `aptos2019-blindness-detection.zip` into `/content/data/aptos2019/` (outside Git) using the Colab Secret `KAGGLE_API_TOKEN` without ever printing or exposing the token.
+   - Audit and split notebooks stream directly from the ZIP archive (`EXTRACT_ARCHIVE_IF_NEEDED = False`) and extract only when explicitly needed.
 
-3. **Point Training Config to Existing Colab APTOS Path**
-   - Pass the existing APTOS directory path via an environment variable or CLI override (e.g., `APTOS_DATA_DIR=/content/drive/MyDrive/aptos2019` or `/content/aptos2019`).
-   - Do **not** trigger Kaggle downloads or copy dataset files into the Git repository folder.
+3. **Generate Leakage-Resistant Splits from Labelled `train.csv`**
+   - Competition `test.csv` has no ground-truth labels; internal `train`/`val`/`test` manifests are built strictly from labelled `train.csv` with exact (SHA-256) and perceptual near-duplicate (64-bit dHash) grouping.
 
 4. **Train, Evaluate & Export Artifacts in Colab**
-   - Run training and validation splits (stratified by DR grade, fixed random seed).
-   - Export only lightweight, versioned artifacts to Google Drive or download them directly:
+   - Train primary EfficientNet-B0 five-class models in Colab GPU using train-only class weights and normalization stats.
+   - Export only lightweight, versioned artifacts (downloaded or optionally persisted to Drive):
      - Model checkpoint: `best_model.pth` (or `.pt` / `.onnx`)
      - Exact config used: `model_config.yaml`
-     - Evaluation summary: `metrics.json` (QWK, macro-F1, confusion matrix, class thresholds)
+     - Evaluation summary: `metrics.json` (accuracy, macro-F1, QWK, per-class metrics, confusion matrix)
    - Never commit `.pth`, `.pt`, `.ckpt`, or dataset files to Git.
 
 5. **Run Local Inference & Explainability**
    - Place the downloaded weights and metadata inside local `artifacts/<run_id>/` (automatically ignored by `.gitignore`).
    - Point `backend/` to `artifacts/<run_id>/best_model.pth` via local `.env` (gitignored).
-   - Launch FastAPI (`uvicorn`) and Next.js (`npm run dev`) locally to test end-to-end grading and Grad-CAM overlays on sample test images.
+   - Launch FastAPI (`uvicorn`) and Next.js (`npm.cmd run dev`) locally to test end-to-end grading and Grad-CAM overlays.
 
 ---
 
