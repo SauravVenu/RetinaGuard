@@ -160,11 +160,12 @@ def build_duplicate_groups(
             for a in left_members
             for b in right_members
         ):
+            merged_members = left_members | right_members
             union(left_root, right_root)
             new_root = find(left_root)
-            component_members[new_root] = left_members | right_members
             component_members.pop(left_root, None)
             component_members.pop(right_root, None)
+            component_members[new_root] = merged_members
 
     components: dict[int, list[str]] = defaultdict(list)
     for idx, img_id in enumerate(ids):
