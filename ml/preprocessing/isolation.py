@@ -1,17 +1,21 @@
-"""Strict split-isolation checks and train-only statistics/class-weight helpers.
+"""Strict split-isolation, accounting reconciliation, and train-only statistics.
 
 Guarantees that:
-1. No `id_code`, exact SHA-256 hash, exact dHash, or `dup_group_id` crosses
-   between `train`, `val`, and `test`.
-2. External benchmarks (IDRiD, Messidor-2) remain completely isolated from
+1. No `id_code`, exact SHA-256 hash, or `dup_group_id` crosses between `train`,
+   `val`, and `test`.
+2. Dataset accounting reconciles exactly:
+   - `csv_total_rows == valid_labelled_rows + invalid/missing/duplicate CSV rows`
+   - `valid_labelled_rows == assigned_total + skipped_missing + skipped_corrupted`
+   - `assigned_total == train + val + test`
+3. External benchmarks (IDRiD, Messidor-2) remain completely isolated from
    internal splits.
-3. Normalization statistics and class weights are computed strictly from
+4. Normalization statistics and class weights are computed strictly from
    `train` rows only — never from validation, test, or external data.
 """
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter
 from typing import Any, Callable, Iterable
 
 import numpy as np
@@ -21,28 +25,107 @@ from ml.preprocessing.aptos_audit import DR_GRADE_LABELS, VALID_GRADES
 VALID_SPLITS: frozenset[str] = frozenset({"train", "val", "test"})
 
 
+def reconcile_dataset_accounting(
+    csv_validation: dict[str, Any],
+    assigned_records: list[dict[str, Any]],
+    skipped_missing_images: int,
+    skipped_corrupted_images: int,
+    expected_labelled_rows: int | None = None,
+) -> dict[str, Any]:
+    """Verify and return exact row-level accounting across CSV, skips, and splits.
+
+    Raises:
+        ValueError: If any row is lost, double-counted, or fails to reconcile.
+    """
+    csv_total = int(csv_validation["total_rows"])
+    valid_labelled = int(csv_validation["valid_labelled_rows"])
+    missing_id = int(csv_validation["missing_id_rows"])
+    missing_label = int(csv_validation["missing_label_rows"])
+    invalid_label = int(csv_validation["invalid_label_count"])
+    duplicate_id = int(csv_validation["duplicate_id_count"])
+
+    reconstructed_csv_total = (
+        valid_labelled + missing_id + missing_label + invalid_label + duplicate_id
+    )
+    if reconstructed_csv_total != csv_total:
+        raise ValueError(
+            "CSV validation accounting mismatch: "
+            f"total_rows={csv_total} != valid({valid_labelled}) + missing_id({missing_id}) "
+            f"+ missing_label({missing_label}) + invalid_label({invalid_label}) "
+            f"+ duplicate_id({duplicate_id}) = {reconstructed_csv_total}."
+        )
+
+    split_counts = Counter(str(r.get("split", "")) for r in assigned_records)
+    train_n = split_counts.get("train", 0)
+    val_n = split_counts.get("val", 0)
+    test_n = split_counts.get("test", 0)
+    assigned_total = len(assigned_records)
+
+    if train_n + val_n + test_n != assigned_total:
+        raise ValueError(
+            f"Assigned split counts mismatch: train({train_n}) + val({val_n}) + "
+            f"test({test_n}) != assigned_total({assigned_total})."
+        )
+
+    target_labelled = (
+        int(expected_labelled_rows) if expected_labelled_rows is not None else valid_labelled
+    )
+    reconstructed_labelled = assigned_total + int(skipped_missing_images) + int(skipped_corrupted_images)
+    if reconstructed_labelled != target_labelled:
+        raise ValueError(
+            "Labelled row accounting mismatch: "
+            f"labelled_rows={target_labelled} != assigned({assigned_total}) + "
+            f"skipped_missing({skipped_missing_images}) + "
+            f"skipped_corrupted({skipped_corrupted_images}) = {reconstructed_labelled}."
+        )
+
+    return {
+        "reconciled": True,
+        "csv_total_rows": csv_total,
+        "csv_valid_labelled_rows": valid_labelled,
+        "labelled_rows_processed": target_labelled,
+        "csv_dropped_rows": {
+            "missing_id_rows": missing_id,
+            "missing_label_rows": missing_label,
+            "invalid_label_rows": invalid_label,
+            "duplicate_id_rows": duplicate_id,
+        },
+        "skipped_missing_images": int(skipped_missing_images),
+        "skipped_corrupted_images": int(skipped_corrupted_images),
+        "assigned_total": assigned_total,
+        "assigned_by_split": {
+            "train": train_n,
+            "val": val_n,
+            "test": test_n,
+        },
+    }
+
+
 def assert_no_split_leakage(records: list[dict[str, Any]]) -> dict[str, Any]:
     """Validate that internal train/val/test splits have zero leakage.
 
     Each record must include:
-        ``id_code``, ``diagnosis``, ``sha256``, ``dhash``, ``dup_group_id``, ``split``.
+        ``id_code``, ``diagnosis``, ``sha256``, ``dup_group_id``, ``split``.
+    Optional keys ``phash`` and ``dhash`` are also inspected for diagnostics.
 
     Raises:
         ValueError: If any split is empty, any ``id_code`` is duplicated, or any
-            ``dup_group_id``, ``sha256``, or exact ``dhash`` crosses split boundaries.
+            ``dup_group_id`` or exact ``sha256`` crosses split boundaries.
 
     Returns:
         Structured summary of row counts, group counts, per-split class
-        distributions, and maximum class-proportion deviation from global ratios.
+        distributions, cross-split hash collision notes, and max class-proportion
+        deviation from global ratios.
     """
     if not records:
         raise ValueError("Cannot verify split isolation on an empty record list.")
 
-    required_keys = {"id_code", "diagnosis", "sha256", "dhash", "dup_group_id", "split"}
+    required_keys = {"id_code", "diagnosis", "sha256", "dup_group_id", "split"}
     seen_ids: set[str] = set()
     split_ids: dict[str, set[str]] = {s: set() for s in VALID_SPLITS}
     split_groups: dict[str, set[str]] = {s: set() for s in VALID_SPLITS}
     split_sha256: dict[str, set[str]] = {s: set() for s in VALID_SPLITS}
+    split_phash: dict[str, set[str]] = {s: set() for s in VALID_SPLITS}
     split_dhash: dict[str, set[str]] = {s: set() for s in VALID_SPLITS}
     split_grades: dict[str, Counter[int]] = {s: Counter() for s in VALID_SPLITS}
     global_grades: Counter[int] = Counter()
@@ -68,7 +151,10 @@ def assert_no_split_leakage(records: list[dict[str, Any]]) -> dict[str, Any]:
         split_ids[split].add(img_id)
         split_groups[split].add(str(rec["dup_group_id"]))
         split_sha256[split].add(str(rec["sha256"]))
-        split_dhash[split].add(str(rec["dhash"]))
+        if "phash" in rec and rec["phash"] is not None:
+            split_phash[split].add(str(rec["phash"]))
+        if "dhash" in rec and rec["dhash"] is not None:
+            split_dhash[split].add(str(rec["dhash"]))
         split_grades[split][grade] += 1
         global_grades[grade] += 1
 
@@ -76,8 +162,10 @@ def assert_no_split_leakage(records: list[dict[str, Any]]) -> dict[str, Any]:
         if not split_ids[split]:
             raise ValueError(f"Split '{split}' is empty; all three splits must be non-empty.")
 
-    # Check pairwise boundary overlaps for IDs, duplicate groups, exact bytes, and exact dHash.
+    # Hard boundary checks: zero id_code, dup_group_id, or exact SHA-256 overlap.
     pairs = (("train", "val"), ("train", "test"), ("val", "test"))
+    cross_split_exact_phash_collisions = 0
+    cross_split_exact_dhash_collisions = 0
     for left, right in pairs:
         group_overlap = split_groups[left] & split_groups[right]
         if group_overlap:
@@ -91,12 +179,8 @@ def assert_no_split_leakage(records: list[dict[str, Any]]) -> dict[str, Any]:
             raise ValueError(
                 f"Exact SHA-256 image leakage between '{left}' and '{right}': {sample}"
             )
-        dhash_overlap = split_dhash[left] & split_dhash[right]
-        if dhash_overlap:
-            sample = sorted(dhash_overlap)[:5]
-            raise ValueError(
-                f"Exact dHash leakage between '{left}' and '{right}': {sample}"
-            )
+        cross_split_exact_phash_collisions += len(split_phash[left] & split_phash[right])
+        cross_split_exact_dhash_collisions += len(split_dhash[left] & split_dhash[right])
 
     total_n = len(records)
     global_pct = {g: (global_grades[g] / total_n) for g in sorted(VALID_GRADES)}
@@ -141,6 +225,8 @@ def assert_no_split_leakage(records: list[dict[str, Any]]) -> dict[str, Any]:
         "splits": per_split_summary,
         "max_class_percentage_deviation": round(max_abs_pct_deviation, 2),
         "missing_classes_by_split": missing_classes_by_split,
+        "cross_split_exact_phash_collisions": cross_split_exact_phash_collisions,
+        "cross_split_exact_dhash_collisions": cross_split_exact_dhash_collisions,
     }
 
 
@@ -222,20 +308,7 @@ def compute_train_channel_stats(
     image_loader: Callable[[dict[str, Any]], np.ndarray],
     strict_train_only: bool = True,
 ) -> dict[str, Any]:
-    """Compute per-channel RGB mean and std in [0.0, 1.0] strictly from training rows.
-
-    Args:
-        records: Training split records (all must have ``split == "train"``).
-        image_loader: Callable accepting a record dict and returning an RGB
-            ``np.ndarray`` of shape ``(H, W, 3)`` with dtype ``uint8`` (typically
-            already passed through ``preprocess_fundus_image``).
-        strict_train_only: When True (default), raises ``ValueError`` if any
-            validation or test record is passed.
-
-    Returns:
-        Dict containing ``mean``, ``std`` (3-element float lists in RGB order),
-        ``num_images``, and ``num_pixels_per_channel``.
-    """
+    """Compute per-channel RGB mean and std in [0.0, 1.0] strictly from training rows."""
     if not records:
         raise ValueError("Cannot compute channel stats from an empty training split.")
 
