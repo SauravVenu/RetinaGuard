@@ -125,16 +125,46 @@ def build_duplicate_groups(
         else:
             sha_first_idx[sha] = idx
 
-    # 2. Union perceptual near-duplicates within max_hamming_distance.
-    if n >= 2:
-        hashes = np.array([id_to_dhash[i] for i in ids], dtype=np.uint64)
-        hash_bytes = hashes.view(np.uint8).reshape(n, 8)
-        for i in range(n - 1):
-            xor_bytes = np.bitwise_xor(hash_bytes[i + 1 :], hash_bytes[i])
-            dists = _POPCOUNT_LUT[xor_bytes].sum(axis=1)
-            matches = np.nonzero(dists <= max_hamming_distance)[0]
-            for offset in matches:
-                union(i, i + 1 + int(offset))
+    # 2. Add perceptual matches only when the merged component remains
+    # bounded-diameter. Plain Union-Find single-linkage can chain weak matches
+    # into enormous components whose endpoints are not similar.
+    hashes = {img_id: int(id_to_dhash[img_id]) for img_id in ids}
+
+    def hamming(left: str, right: str) -> int:
+        return (hashes[left] ^ hashes[right]).bit_count()
+
+    # Seed components from exact-byte duplicates, then consider near matches
+    # deterministically. Every accepted component must be pairwise within the
+    # configured dHash radius (complete-linkage constraint).
+    component_members: dict[int, set[str]] = defaultdict(set)
+    for idx, img_id in enumerate(ids):
+        component_members[find(idx)].add(img_id)
+
+    candidates: list[tuple[int, str, str]] = []
+    for i, left in enumerate(ids):
+        for right in ids[i + 1 :]:
+            distance = hamming(left, right)
+            if distance <= max_hamming_distance:
+                candidates.append((distance, left, right))
+    candidates.sort()
+
+    id_to_idx = {img_id: idx for idx, img_id in enumerate(ids)}
+    for _, left, right in candidates:
+        left_root, right_root = find(id_to_idx[left]), find(id_to_idx[right])
+        if left_root == right_root:
+            continue
+        left_members = component_members[left_root]
+        right_members = component_members[right_root]
+        if all(
+            hamming(a, b) <= max_hamming_distance
+            for a in left_members
+            for b in right_members
+        ):
+            union(left_root, right_root)
+            new_root = find(left_root)
+            component_members[new_root] = left_members | right_members
+            component_members.pop(left_root, None)
+            component_members.pop(right_root, None)
 
     components: dict[int, list[str]] = defaultdict(list)
     for idx, img_id in enumerate(ids):
@@ -405,6 +435,10 @@ def create_leakage_resistant_splits(
         valid_records, csv_validation = validate_train_csv(reader.read_bytes(train_csv_entry))
         if max_images is not None:
             valid_records = valid_records[:max_images]
+        input_row_count = len(valid_records)
+        input_ids = [str(rec["id_code"]) for rec in valid_records]
+        if len(input_ids) != len(set(input_ids)):
+            raise ValueError("Duplicate id_code values remain after train.csv validation; refusing to build splits.")
 
         # Enforce safe id_code strings to prevent path-traversal risks in manifest paths.
         for rec in valid_records:
@@ -445,6 +479,14 @@ def create_leakage_resistant_splits(
                     "sha256": sha256_hex,
                     "dhash": f"{dhash_int:016x}",
                 }
+            )
+
+        accounted_rows = len(enriched_records) + len(skipped_missing) + len(skipped_corrupted)
+        if accounted_rows != input_row_count:
+            raise RuntimeError(
+                "APTOS row accounting failed: "
+                f"input={input_row_count}, valid_images={len(enriched_records)}, "
+                f"missing={len(skipped_missing)}, corrupted={len(skipped_corrupted)}."
             )
 
         id_to_group = build_duplicate_groups(
@@ -521,6 +563,16 @@ def create_leakage_resistant_splits(
             "label_conflict_groups_sample": label_conflict_groups[:20],
         },
         "csv_validation": csv_validation,
+        "row_accounting": {
+            "input_labelled_rows": input_row_count,
+            "assigned_to_splits": len(enriched_records),
+            "skipped_missing_images": len(skipped_missing),
+            "skipped_corrupted_images": len(skipped_corrupted),
+            "accounted_rows": accounted_rows,
+            "accounting_passed": accounted_rows == input_row_count,
+            "missing_id_codes_sample": skipped_missing[:20],
+            "corrupted_id_codes_sample": [item["id_code"] for item in skipped_corrupted[:20]],
+        },
         "skipped_missing_images": len(skipped_missing),
         "skipped_corrupted_images": len(skipped_corrupted),
         "isolation_summary": split_meta["isolation_summary"],
