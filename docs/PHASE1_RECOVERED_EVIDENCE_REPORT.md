@@ -131,3 +131,17 @@ Computed strictly on the `2,618` training split images only:
    - `manifests/splits/dataset_metadata.json`
 3. **Runtime split files** (`artifacts/splits/{all_splits.csv,train.csv,val.csv,test.csv,split_summary.json}`) — written only to transient Colab disk `/content/RetinaGuard/artifacts/splits/`.
 4. **Notebook 02 Cell 5 & Cell 8 visual-inspection evidence** — both cells executed (`exec = 5` and `exec = 8`), but had empty saved `outputs = []` in the uploaded `.ipynb` copy; no visual plots or screenshots were embedded or supplied.
+   - **Root cause identified & fixed:** `ml/preprocessing/aptos_audit.py` previously called `matplotlib.use("Agg")` unconditionally at import time, which overrode Google Colab's `inline` backend and silenced `plt.show()` in Cells 5 & 8. Fixed to preserve active `inline` backends, and `ml/preprocessing/phase1_closure.py` now persists Cell 5 & Cell 8 visual panels directly to PNG (`visual_largest_duplicate_groups.png`, `visual_label_conflict_groups.png`, `visual_preprocess_quality_preview.png`).
+
+---
+
+## 5. Automated Validation & Targeted Colab Export
+
+- **Local verification command:** `python -m ml.preprocessing.phase1_closure --validate-only`
+  - Confirms `notebook02_safeguard` (`DUPLICATE_GROUPING_VALIDATED = False`), bit-for-bit SHA-256 integrity of all 3 recovered audit charts, zero validation errors, and flags the exact 14 unrecovered Colab-disk files (`status = "BLOCKED"`).
+- **Targeted Colab missing-deliverable export (no Notebook 01 chart re-render; reuses existing APTOS archive if present):**
+  ```bash
+  python -m ml.preprocessing.phase1_closure --export-bundle /content/retinaguard_phase1_missing_deliverables.zip
+  ```
+  Generates only the missing `audit_report.json`, 5 ID-only manifests, 5 runtime split artifacts, and 3 visual-inspection PNGs, automatically reconciles every count against the recovered Notebook 01 & 02 outputs above, and bundles them (no raw images) for extraction into this repository.
+

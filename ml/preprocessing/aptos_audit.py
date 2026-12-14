@@ -29,9 +29,10 @@ from typing import Any, Iterable
 
 import matplotlib
 
-# Use a non-interactive backend so chart generation works reliably in headless
-# local tests, CI runners, and Google Colab alike.
-matplotlib.use("Agg")
+# Use a non-interactive backend in headless CLI/test runs, but preserve
+# Jupyter/Colab inline backends so notebook plt.show() cells (e.g. Cells 5 & 8) render.
+if "inline" not in matplotlib.get_backend().lower():
+    matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -516,6 +517,7 @@ def run_aptos_audit(
     source_path: str | Path,
     output_dir: str | Path = "artifacts/audit",
     config: AuditConfig | None = None,
+    write_charts: bool = True,
 ) -> dict[str, Any]:
     """Execute the complete APTOS 2019 dataset audit and save charts + JSON report.
 
@@ -640,9 +642,10 @@ def run_aptos_audit(
     sample_grid_path = out_dir / "sample_grid.png"
     report_json_path = out_dir / "audit_report.json"
 
-    _plot_class_distribution(class_dist, class_chart_path)
-    _plot_dimension_distribution(dimension_summary, dim_chart_path)
-    _plot_representative_samples(samples_by_grade, cfg.samples_per_class, sample_grid_path)
+    if write_charts:
+        _plot_class_distribution(class_dist, class_chart_path)
+        _plot_dimension_distribution(dimension_summary, dim_chart_path)
+        _plot_representative_samples(samples_by_grade, cfg.samples_per_class, sample_grid_path)
 
     report: dict[str, Any] = {
         "archive": archive_info,
