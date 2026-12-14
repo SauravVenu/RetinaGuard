@@ -1,0 +1,45 @@
+# RetinaGuard Phase 2 & Phase 3 Model + Training Configuration
+# Primary architecture: EfficientNet-B0 (five-class ICDR DR severity grading 0-4).
+
+model:
+  architecture: "efficientnet_b0"
+  num_classes: 5
+  pretrained: true
+  dropout: 0.30
+
+preprocessing:
+  config_path: "configs/preprocessing.yaml"
+  image_size: 224
+  # ImageNet statistics match pretrained EfficientNet-B0 weights; set use_train_stats: true
+  # to override with Phase 1 train-only RGB stats from dataset_metadata.json.
+  use_train_stats: false
+  normalization_mean: [0.485, 0.456, 0.406]
+  normalization_std: [0.229, 0.224, 0.225]
+
+augmentation:
+  horizontal_flip_prob: 0.5
+  vertical_flip_prob: 0.5
+  rotation_degrees: 15.0
+  brightness_jitter: 0.10
+  contrast_jitter: 0.10
+
+training:
+  seed: 42
+  epochs: 15
+  batch_size: 32
+  num_workers: 2
+  learning_rate: 0.0003
+  weight_decay: 0.0001
+  scheduler: "cosine"
+  min_lr: 0.000001
+  mixed_precision: true
+  use_class_weights: true
+  early_stopping_patience: 4
+  # Model selection criterion on validation split (never accuracy alone due to class imbalance).
+  selection_metric: "macro_f1"
+  grad_clip_norm: 1.0
+  checkpoint_dir: "artifacts/checkpoints/efficientnet_b0"
+
+inference:
+  low_confidence_threshold: 0.60
+  high_entropy_threshold: 1.05
