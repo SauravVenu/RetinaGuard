@@ -65,25 +65,25 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| DATA-01 | TBD | Pending |
-| DATA-02 | TBD | Pending |
-| DATA-03 | TBD | Pending |
-| DATA-04 | TBD | Pending |
-| ML-01 | TBD | Pending |
-| ML-02 | TBD | Pending |
-| ML-03 | TBD | Pending |
-| ML-04 | TBD | Pending |
-| XAI-01 | TBD | Pending |
-| XAI-02 | TBD | Pending |
-| APP-01 | TBD | Pending |
-| APP-02 | TBD | Pending |
-| APP-03 | TBD | Pending |
+| DATA-01 | Phase 1 | Pending |
+| DATA-02 | Phase 1 | Pending |
+| DATA-03 | Phase 1 | Pending |
+| DATA-04 | Phase 1 | Pending |
+| ML-01 | Phase 2 | Pending |
+| ML-02 | Phase 2 | Pending |
+| ML-03 | Phase 2 | Pending |
+| ML-04 | Phase 2 | Pending |
+| XAI-01 | Phase 3 | Pending |
+| XAI-02 | Phase 3 | Pending |
+| APP-01 | Phase 3 | Pending |
+| APP-02 | Phase 4 | Pending |
+| APP-03 | Phase 3 | Pending |
 
 **Coverage:**
 - v1 requirements: 13 total
-- Mapped to phases: 0
-- Unmapped: 13
+- Mapped to phases: 13
+- Unmapped: 0 ✓
 
 ---
 *Requirements defined: 2026-12-14*
-*Last updated: 2026-12-14 after initial definition*
+*Last updated: 2026-12-14 after roadmap creation*
