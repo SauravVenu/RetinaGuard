@@ -117,6 +117,16 @@ def test_build_duplicate_groups_is_deterministic_and_unions_exact_and_near() -> 
     assert groups_forward["d"] == "grp_d"
 
 
+def test_build_duplicate_groups_rejects_transitive_hash_chains() -> None:
+    # a-b and b-c are each within distance 1, but a-c is distance 2.
+    # Complete-linkage grouping must not merge all three through b.
+    shas = {"a": "sha_a", "b": "sha_b", "c": "sha_c"}
+    dhashes = {"a": 0b000, "b": 0b001, "c": 0b011}
+    groups = build_duplicate_groups(shas, dhashes, max_hamming_distance=1)
+    assert groups["a"] == groups["b"]
+    assert groups["c"] != groups["a"]
+
+
 def test_create_leakage_resistant_splits_keeps_duplicate_groups_together(tmp_path: Path) -> None:
     zip_path = tmp_path / "aptos_synth.zip"
     _build_synthetic_aptos_zip(zip_path)
