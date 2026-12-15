@@ -31,6 +31,7 @@ from ml.training.trainer import (
     collect_runtime_metadata,
     load_training_config,
     train_efficientnet,
+    verify_checkpoint_compatibility,
 )
 
 ESTIMATED_ARCHIVE_GB = 9.8
@@ -149,9 +150,22 @@ def run_phase3_preflight(
             f"Insufficient free disk space: {free_gb} GB free < {required_free_gb} GB required."
         )
 
-    # 4. Resumable checkpoint detection
+    # 4. Resumable checkpoint detection & compatibility verification
     last_ckpt = ckpt_dir / "last_checkpoint.pt"
+    best_ckpt = ckpt_dir / "best_checkpoint.pt"
     resume_found = last_ckpt.is_file()
+    best_found = best_ckpt.is_file()
+    resume_compat: dict[str, Any] | None = None
+    if resume_found:
+        try:
+            resume_compat = verify_checkpoint_compatibility(last_ckpt, model_cfg, map_location="cpu")
+        except RuntimeError as exc:
+            blockers.append(f"Existing last_checkpoint.pt failed compatibility check: {exc}")
+    if best_found:
+        try:
+            verify_checkpoint_compatibility(best_ckpt, model_cfg, map_location="cpu")
+        except RuntimeError as exc:
+            blockers.append(f"Existing best_checkpoint.pt failed compatibility check: {exc}")
 
     ready = len(blockers) == 0
     return {
@@ -181,6 +195,9 @@ def run_phase3_preflight(
             "checkpoint_dir": str(ckpt_dir),
             "last_checkpoint_path": str(last_ckpt),
             "resume_checkpoint_found": resume_found,
+            "best_checkpoint_path": str(best_ckpt),
+            "best_checkpoint_found": best_found,
+            "checkpoint_compatibility": resume_compat,
         },
         "baseline_experiment_config": {
             "config_path": str(resolved_config_path),

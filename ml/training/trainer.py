@@ -124,6 +124,61 @@ def load_training_config(
     return model_cfg, train_cfg, aug_cfg, prep_cfg
 
 
+def verify_checkpoint_compatibility(
+    checkpoint_path: str | Path,
+    model_config: ModelConfig,
+    *,
+    map_location: str | torch.device = "cpu",
+) -> dict[str, Any]:
+    """Verify an existing checkpoint can be loaded cleanly and matches ``model_config``.
+
+    Prevents silent restarts or accidental overwriting of valid checkpoints.
+    Raises ``RuntimeError`` with actionable details if the checkpoint is corrupt
+    or architecturally incompatible (e.g., different backbone, num_classes, or image_size).
+    """
+    path = Path(checkpoint_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Checkpoint not found: {path}")
+    try:
+        payload = torch.load(path, map_location=map_location, weights_only=False)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Existing checkpoint {path} could not be loaded ({type(exc).__name__}: {exc}). "
+            "Refusing to overwrite or silently start fresh; inspect or move the corrupt file first."
+        ) from exc
+
+    if not isinstance(payload, dict) or "model_state_dict" not in payload:
+        raise RuntimeError(
+            f"Existing checkpoint {path} is missing 'model_state_dict'. "
+            "Refusing to overwrite or silently start fresh."
+        )
+
+    saved_cfg = payload.get("model_config", {})
+    mismatches: list[str] = []
+    for field in ("architecture", "num_classes", "image_size"):
+        if field in saved_cfg and saved_cfg[field] != getattr(model_config, field):
+            mismatches.append(
+                f"{field}: checkpoint={saved_cfg[field]} vs current={getattr(model_config, field)}"
+            )
+    if mismatches:
+        raise RuntimeError(
+            f"Checkpoint {path} is incompatible with current ModelConfig ({'; '.join(mismatches)}). "
+            "Use a matching config or a separate output_dir to preserve existing checkpoints."
+        )
+
+    extra = payload.get("extra_metadata", {})
+    return {
+        "checkpoint_path": str(path),
+        "compatible": True,
+        "epoch": int(payload.get("epoch", 0)),
+        "best_epoch": int(extra.get("best_epoch", payload.get("epoch", 0))),
+        "best_score": extra.get("best_score"),
+        "has_optimizer_state": "optimizer_state_dict" in payload,
+        "has_scheduler_state": "scheduler_state_dict" in payload,
+        "has_scaler_state": isinstance(extra.get("scaler_state_dict"), dict),
+    }
+
+
 def set_global_seed(seed: int) -> None:
     """Seed Python, NumPy, and PyTorch RNGs for reproducibility."""
     random.seed(seed)
@@ -312,7 +367,13 @@ def train_efficientnet(
     history: list[dict[str, Any]] = []
     epochs_without_improvement = 0
 
+    best_ckpt_path = out_dir / "best_checkpoint.pt"
+    last_ckpt_path = out_dir / "last_checkpoint.pt"
+
+    # Never silently overwrite an existing best_checkpoint.pt or last_checkpoint.pt
+    # without verifying loadability & architectural compatibility first.
     if resume_from is not None and Path(resume_from).is_file():
+        verify_checkpoint_compatibility(resume_from, model_config, map_location=resolved_device)
         ckpt = torch.load(resume_from, map_location=resolved_device, weights_only=False)
         model.load_state_dict(ckpt["model_state_dict"])
         if "optimizer_state_dict" in ckpt:
@@ -326,6 +387,12 @@ def train_efficientnet(
         best_score = float(prev_meta.get("best_score", -1.0))
         best_epoch = int(prev_meta.get("best_epoch", 0))
         best_val_metrics = dict(prev_meta.get("best_val_metrics", {}))
+        if not best_val_metrics and best_ckpt_path.is_file():
+            verify_checkpoint_compatibility(best_ckpt_path, model_config, map_location=resolved_device)
+            best_payload = torch.load(best_ckpt_path, map_location=resolved_device, weights_only=False)
+            best_val_metrics = dict(best_payload.get("metrics", {}))
+            if best_score < 0 and best_val_metrics:
+                best_score = float(best_val_metrics.get(training_config.selection_metric, -1.0))
         epochs_without_improvement = int(prev_meta.get("epochs_without_improvement", 0))
         history = list(prev_meta.get("history", []))
         if verbose:
@@ -335,9 +402,14 @@ def train_efficientnet(
                 f"no_improve={epochs_without_improvement}/{training_config.early_stopping_patience})",
                 flush=True,
             )
+    elif best_ckpt_path.is_file() or last_ckpt_path.is_file():
+        raise RuntimeError(
+            f"Existing checkpoint(s) found in {out_dir} (best={best_ckpt_path.is_file()}, "
+            f"last={last_ckpt_path.is_file()}) but resume_from was not provided. "
+            "Pass resume_from=last_checkpoint.pt to resume safely, or choose a new output_dir "
+            "to avoid overwriting existing checkpoints."
+        )
 
-    best_ckpt_path = out_dir / "best_checkpoint.pt"
-    last_ckpt_path = out_dir / "last_checkpoint.pt"
     selection_key = training_config.selection_metric
     early_stopped = False
     t_start = time.time()
