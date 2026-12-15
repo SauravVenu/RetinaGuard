@@ -51,22 +51,26 @@ def _create_mini_aptos_zip(zip_path: Path) -> Path:
     return zip_path
 
 
-def test_validate_current_repo_reports_exact_missing_phase1_deliverables() -> None:
+def test_validate_current_repo_passes_strict_phase1_completeness() -> None:
     report = validate_phase1_artifacts(
         repo_root=".",
         check_authoritative_aptos=True,
         require_runtime_splits=True,
         require_visual_evidence=True,
     )
-    # Current repo has the 3 verified audit PNG charts + Notebook 02 safeguard,
-    # and honestly flags the unrecovered Colab-disk deliverables as missing.
-    assert any("notebook02_safeguard" in p for p in report["passed_checks"])
-    assert any("audit_chart:class_distribution.png" in p for p in report["passed_checks"])
-    assert any("audit_chart:dimension_distribution.png" in p for p in report["passed_checks"])
-    assert any("audit_chart:sample_grid.png" in p for p in report["passed_checks"])
-    assert "artifacts/audit/audit_report.json" in report["missing_files"]
-    assert "manifests/splits/train_ids.csv" in report["missing_files"]
+    assert report["phase1_complete"] is True
+    assert report["status"] == "COMPLETE"
+    assert report["missing_files"] == []
     assert report["errors"] == []
+    assert report["warnings"] == []
+    assert len(report["passed_checks"]) == 15
+    assert any("notebook02_safeguard" in p for p in report["passed_checks"])
+    assert report["details"]["id_manifests"]["total_rows"] == 3662
+    assert report["details"]["id_manifests"]["split_counts"] == {
+        "train": 2618,
+        "val": 518,
+        "test": 526,
+    }
 
 
 def test_export_missing_phase1_bundle_and_validate_end_to_end(tmp_path: Path) -> None:

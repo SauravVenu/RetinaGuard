@@ -1,0 +1,940 @@
+{
+  "dataset_name": "aptos2019",
+  "real_dataset_validated": true,
+  "split_method": "StratifiedGroupKFold",
+  "seed": 42,
+  "requested_ratios": {
+    "train": 0.7,
+    "val": 0.15,
+    "test": 0.15
+  },
+  "accounting": {
+    "reconciled": true,
+    "csv_total_rows": 3662,
+    "csv_valid_labelled_rows": 3662,
+    "labelled_rows_processed": 3662,
+    "csv_dropped_rows": {
+      "missing_id_rows": 0,
+      "missing_label_rows": 0,
+      "invalid_label_rows": 0,
+      "duplicate_id_rows": 0
+    },
+    "skipped_missing_images": 0,
+    "skipped_corrupted_images": 0,
+    "assigned_total": 3662,
+    "assigned_by_split": {
+      "train": 2618,
+      "val": 518,
+      "test": 526
+    }
+  },
+  "isolation_summary": {
+    "total_images": 3662,
+    "total_unique_groups": 3521,
+    "splits": {
+      "train": {
+        "count": 2618,
+        "percentage_of_total": 71.49,
+        "unique_groups": 2514,
+        "per_class": [
+          {
+            "grade": 0,
+            "label": "No DR",
+            "count": 1286,
+            "percentage": 49.12
+          },
+          {
+            "grade": 1,
+            "label": "Mild",
+            "count": 278,
+            "percentage": 10.62
+          },
+          {
+            "grade": 2,
+            "label": "Moderate",
+            "count": 715,
+            "percentage": 27.31
+          },
+          {
+            "grade": 3,
+            "label": "Severe",
+            "count": 137,
+            "percentage": 5.23
+          },
+          {
+            "grade": 4,
+            "label": "Proliferative DR",
+            "count": 202,
+            "percentage": 7.72
+          }
+        ]
+      },
+      "val": {
+        "count": 518,
+        "percentage_of_total": 14.15,
+        "unique_groups": 504,
+        "per_class": [
+          {
+            "grade": 0,
+            "label": "No DR",
+            "count": 259,
+            "percentage": 50.0
+          },
+          {
+            "grade": 1,
+            "label": "Mild",
+            "count": 47,
+            "percentage": 9.07
+          },
+          {
+            "grade": 2,
+            "label": "Moderate",
+            "count": 140,
+            "percentage": 27.03
+          },
+          {
+            "grade": 3,
+            "label": "Severe",
+            "count": 27,
+            "percentage": 5.21
+          },
+          {
+            "grade": 4,
+            "label": "Proliferative DR",
+            "count": 45,
+            "percentage": 8.69
+          }
+        ]
+      },
+      "test": {
+        "count": 526,
+        "percentage_of_total": 14.36,
+        "unique_groups": 503,
+        "per_class": [
+          {
+            "grade": 0,
+            "label": "No DR",
+            "count": 260,
+            "percentage": 49.43
+          },
+          {
+            "grade": 1,
+            "label": "Mild",
+            "count": 45,
+            "percentage": 8.56
+          },
+          {
+            "grade": 2,
+            "label": "Moderate",
+            "count": 144,
+            "percentage": 27.38
+          },
+          {
+            "grade": 3,
+            "label": "Severe",
+            "count": 29,
+            "percentage": 5.51
+          },
+          {
+            "grade": 4,
+            "label": "Proliferative DR",
+            "count": 48,
+            "percentage": 9.13
+          }
+        ]
+      }
+    },
+    "max_class_percentage_deviation": 1.55,
+    "missing_classes_by_split": {},
+    "cross_split_exact_phash_collisions": 0,
+    "cross_split_exact_dhash_collisions": 29
+  },
+  "dedup_diagnostics": {
+    "config": {
+      "border_threshold": 10,
+      "thumb_size": 64,
+      "hash_size": 8,
+      "max_phash_distance": 12,
+      "max_dhash_distance": 12,
+      "min_ncc": 0.88,
+      "min_ssim": 0.8,
+      "max_cluster_phash_diameter": 14,
+      "max_cluster_dhash_diameter": 14,
+      "min_cluster_ncc": 0.85,
+      "min_cluster_ssim": 0.75,
+      "max_cluster_size": 20
+    },
+    "exact_duplicate_groups": 123,
+    "exact_duplicate_images": 251,
+    "stage1_candidate_pairs": 82867,
+    "stage2_verified_pairs": 16,
+    "multi_image_duplicate_groups": 133,
+    "images_in_duplicate_groups": 274,
+    "max_group_size": 4,
+    "group_size_histogram": {
+      "1": 3388,
+      "2": 126,
+      "3": 6,
+      "4": 1
+    },
+    "max_cluster_phash_diameter": 10,
+    "max_cluster_dhash_diameter": 5,
+    "blocked_chaining_edge_count": 0,
+    "blocked_chaining_examples": [],
+    "label_conflict_group_count": 37,
+    "largest_groups": [
+      {
+        "dup_group_id": "grp_7a3ea1779b13",
+        "size": 4,
+        "id_codes": [
+          "7a3ea1779b13",
+          "a8582e346df0",
+          "c027e5482e8c",
+          "ca6842bfcbc9"
+        ],
+        "grades": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "has_label_conflict": false,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_0243404e8a00",
+        "size": 3,
+        "id_codes": [
+          "0243404e8a00",
+          "3b018e8b7303",
+          "3ddb86eb530e"
+        ],
+        "grades": [
+          4,
+          3,
+          2
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": false,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 0.9998,
+        "min_ssim": 0.9986
+      },
+      {
+        "dup_group_id": "grp_1e8a1fdee5b9",
+        "size": 3,
+        "id_codes": [
+          "1e8a1fdee5b9",
+          "a47432cd41e7",
+          "b8ebedd382de"
+        ],
+        "grades": [
+          1,
+          1,
+          1
+        ],
+        "has_label_conflict": false,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_42a850acd2ac",
+        "size": 3,
+        "id_codes": [
+          "42a850acd2ac",
+          "51131b48f9d4",
+          "8cb6b0efaaac"
+        ],
+        "grades": [
+          2,
+          1,
+          2
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_4fecf87184e6",
+        "size": 3,
+        "id_codes": [
+          "4fecf87184e6",
+          "9bf060db8376",
+          "f7edc074f06b"
+        ],
+        "grades": [
+          3,
+          3,
+          2
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_60f15dd68d30",
+        "size": 3,
+        "id_codes": [
+          "60f15dd68d30",
+          "772af553b8b7",
+          "fcc6aa6755e6"
+        ],
+        "grades": [
+          4,
+          3,
+          3
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": false,
+        "max_phash_diameter": 2,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 0.9999
+      },
+      {
+        "dup_group_id": "grp_8688f3d0fcaf",
+        "size": 3,
+        "id_codes": [
+          "8688f3d0fcaf",
+          "bfefa7344e7d",
+          "d85ea1220a03"
+        ],
+        "grades": [
+          3,
+          4,
+          4
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": false,
+        "max_phash_diameter": 2,
+        "max_dhash_diameter": 1,
+        "min_ncc": 0.9998,
+        "min_ssim": 0.999
+      },
+      {
+        "dup_group_id": "grp_00cb6555d108",
+        "size": 2,
+        "id_codes": [
+          "00cb6555d108",
+          "ca25745942b0"
+        ],
+        "grades": [
+          1,
+          1
+        ],
+        "has_label_conflict": false,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_012a242ac6ff",
+        "size": 2,
+        "id_codes": [
+          "012a242ac6ff",
+          "1f07dae3cadb"
+        ],
+        "grades": [
+          2,
+          2
+        ],
+        "has_label_conflict": false,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_0161338f53cc",
+        "size": 2,
+        "id_codes": [
+          "0161338f53cc",
+          "cac40227d3b2"
+        ],
+        "grades": [
+          2,
+          2
+        ],
+        "has_label_conflict": false,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_026dcd9af143",
+        "size": 2,
+        "id_codes": [
+          "026dcd9af143",
+          "98e8adcf085c"
+        ],
+        "grades": [
+          2,
+          2
+        ],
+        "has_label_conflict": false,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_034cb07a550f",
+        "size": 2,
+        "id_codes": [
+          "034cb07a550f",
+          "c8d2d32f7f29"
+        ],
+        "grades": [
+          4,
+          4
+        ],
+        "has_label_conflict": false,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_04ac765f91a1",
+        "size": 2,
+        "id_codes": [
+          "04ac765f91a1",
+          "3044022c6969"
+        ],
+        "grades": [
+          1,
+          1
+        ],
+        "has_label_conflict": false,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_05a5183c92d0",
+        "size": 2,
+        "id_codes": [
+          "05a5183c92d0",
+          "63a03880939c"
+        ],
+        "grades": [
+          1,
+          1
+        ],
+        "has_label_conflict": false,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_07419eddd6be",
+        "size": 2,
+        "id_codes": [
+          "07419eddd6be",
+          "81b0a2651c45"
+        ],
+        "grades": [
+          2,
+          2
+        ],
+        "has_label_conflict": false,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      }
+    ],
+    "label_conflict_groups_sample": [
+      {
+        "dup_group_id": "grp_0243404e8a00",
+        "size": 3,
+        "id_codes": [
+          "0243404e8a00",
+          "3b018e8b7303",
+          "3ddb86eb530e"
+        ],
+        "grades": [
+          4,
+          3,
+          2
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": false,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 0.9998,
+        "min_ssim": 0.9986
+      },
+      {
+        "dup_group_id": "grp_42a850acd2ac",
+        "size": 3,
+        "id_codes": [
+          "42a850acd2ac",
+          "51131b48f9d4",
+          "8cb6b0efaaac"
+        ],
+        "grades": [
+          2,
+          1,
+          2
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_4fecf87184e6",
+        "size": 3,
+        "id_codes": [
+          "4fecf87184e6",
+          "9bf060db8376",
+          "f7edc074f06b"
+        ],
+        "grades": [
+          3,
+          3,
+          2
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_60f15dd68d30",
+        "size": 3,
+        "id_codes": [
+          "60f15dd68d30",
+          "772af553b8b7",
+          "fcc6aa6755e6"
+        ],
+        "grades": [
+          4,
+          3,
+          3
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": false,
+        "max_phash_diameter": 2,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 0.9999
+      },
+      {
+        "dup_group_id": "grp_8688f3d0fcaf",
+        "size": 3,
+        "id_codes": [
+          "8688f3d0fcaf",
+          "bfefa7344e7d",
+          "d85ea1220a03"
+        ],
+        "grades": [
+          3,
+          4,
+          4
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": false,
+        "max_phash_diameter": 2,
+        "max_dhash_diameter": 1,
+        "min_ncc": 0.9998,
+        "min_ssim": 0.999
+      },
+      {
+        "dup_group_id": "grp_0ac436400db4",
+        "size": 2,
+        "id_codes": [
+          "0ac436400db4",
+          "fda39982a810"
+        ],
+        "grades": [
+          2,
+          3
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_0cb14014117d",
+        "size": 2,
+        "id_codes": [
+          "0cb14014117d",
+          "4a44cc840ebe"
+        ],
+        "grades": [
+          3,
+          2
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_14e3f84445f7",
+        "size": 2,
+        "id_codes": [
+          "14e3f84445f7",
+          "f0f89314e860"
+        ],
+        "grades": [
+          3,
+          4
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_1632c4311fc9",
+        "size": 2,
+        "id_codes": [
+          "1632c4311fc9",
+          "a75bab2463d4"
+        ],
+        "grades": [
+          2,
+          1
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_16ce555748d8",
+        "size": 2,
+        "id_codes": [
+          "16ce555748d8",
+          "4d9fc85a8259"
+        ],
+        "grades": [
+          4,
+          3
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": false,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 0.9999
+      },
+      {
+        "dup_group_id": "grp_1c4d87baaffc",
+        "size": 2,
+        "id_codes": [
+          "1c4d87baaffc",
+          "35aa7f5c2ec0"
+        ],
+        "grades": [
+          2,
+          1
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_1c9c583c10bf",
+        "size": 2,
+        "id_codes": [
+          "1c9c583c10bf",
+          "ea15a290eb96"
+        ],
+        "grades": [
+          0,
+          1
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_278aa860dffd",
+        "size": 2,
+        "id_codes": [
+          "278aa860dffd",
+          "f066db7a2efe"
+        ],
+        "grades": [
+          1,
+          0
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_2df07eb5779f",
+        "size": 2,
+        "id_codes": [
+          "2df07eb5779f",
+          "b91ef82e723a"
+        ],
+        "grades": [
+          4,
+          2
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_2f284b6a1940",
+        "size": 2,
+        "id_codes": [
+          "2f284b6a1940",
+          "bb5083fae98f"
+        ],
+        "grades": [
+          4,
+          3
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": false,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 0.9998
+      },
+      {
+        "dup_group_id": "grp_2f7789c1e046",
+        "size": 2,
+        "id_codes": [
+          "2f7789c1e046",
+          "a8e88d4891c4"
+        ],
+        "grades": [
+          4,
+          3
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_30cab14951ac",
+        "size": 2,
+        "id_codes": [
+          "30cab14951ac",
+          "c546670d9684"
+        ],
+        "grades": [
+          1,
+          0
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      },
+      {
+        "dup_group_id": "grp_33778d136069",
+        "size": 2,
+        "id_codes": [
+          "33778d136069",
+          "4ccfa0b4e96c"
+        ],
+        "grades": [
+          3,
+          4
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": false,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 0.9998
+      },
+      {
+        "dup_group_id": "grp_3435fd8675a2",
+        "size": 2,
+        "id_codes": [
+          "3435fd8675a2",
+          "c62585bd68fb"
+        ],
+        "grades": [
+          3,
+          4
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": false,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 0.9999
+      },
+      {
+        "dup_group_id": "grp_3cd801ffdbf0",
+        "size": 2,
+        "id_codes": [
+          "3cd801ffdbf0",
+          "7525ebb3434d"
+        ],
+        "grades": [
+          2,
+          3
+        ],
+        "has_label_conflict": true,
+        "is_exact_only": true,
+        "max_phash_diameter": 0,
+        "max_dhash_diameter": 0,
+        "min_ncc": 1.0,
+        "min_ssim": 1.0
+      }
+    ],
+    "threshold_sensitivity": [
+      {
+        "min_ncc": 0.85,
+        "min_ssim": 0.75,
+        "verified_pairs": 29,
+        "multi_image_groups": 137,
+        "images_in_groups": 283,
+        "max_group_size": 4,
+        "label_conflict_groups": 37,
+        "blocked_chaining_edges": 7
+      },
+      {
+        "min_ncc": 0.88,
+        "min_ssim": 0.78,
+        "verified_pairs": 16,
+        "multi_image_groups": 133,
+        "images_in_groups": 274,
+        "max_group_size": 4,
+        "label_conflict_groups": 37,
+        "blocked_chaining_edges": 0
+      },
+      {
+        "min_ncc": 0.9,
+        "min_ssim": 0.8,
+        "verified_pairs": 15,
+        "multi_image_groups": 132,
+        "images_in_groups": 272,
+        "max_group_size": 4,
+        "label_conflict_groups": 37,
+        "blocked_chaining_edges": 0
+      },
+      {
+        "min_ncc": 0.92,
+        "min_ssim": 0.82,
+        "verified_pairs": 15,
+        "multi_image_groups": 132,
+        "images_in_groups": 272,
+        "max_group_size": 4,
+        "label_conflict_groups": 37,
+        "blocked_chaining_edges": 0
+      },
+      {
+        "min_ncc": 0.95,
+        "min_ssim": 0.85,
+        "verified_pairs": 14,
+        "multi_image_groups": 131,
+        "images_in_groups": 270,
+        "max_group_size": 4,
+        "label_conflict_groups": 37,
+        "blocked_chaining_edges": 0
+      }
+    ]
+  },
+  "stratification_limitations": [
+    "APTOS 2019 does not contain patient identifiers; splitting is duplicate-group-aware (exact SHA-256 + border-cropped pHash/dHash + Stage-2 NCC/SSIM verified bounded-diameter clusters), NOT guaranteed patient-level splitting.",
+    "Duplicate-group constraints caused up to 1.55% absolute class-proportion deviation from global train.csv distribution across splits.",
+    "Detected 37 verified duplicate/near-duplicate group(s) with conflicting diagnosis labels in APTOS train.csv; all members of each conflicting group were kept inside the same split so they cannot leak across boundaries."
+  ],
+  "train_only_class_weights": {
+    "0": 0.215725,
+    "1": 0.99792,
+    "2": 0.388003,
+    "3": 2.024977,
+    "4": 1.373375
+  },
+  "train_only_channel_stats": {
+    "mean": [
+      0.414565,
+      0.400598,
+      0.384689
+    ],
+    "std": [
+      0.315341,
+      0.295397,
+      0.261711
+    ],
+    "num_images": 2618,
+    "num_pixels_per_channel": 131360768,
+    "space": "RGB [0, 1]"
+  },
+  "grade_labels": {
+    "0": "No DR",
+    "1": "Mild",
+    "2": "Moderate",
+    "3": "Severe",
+    "4": "Proliferative DR"
+  },
+  "provenance": {
+    "mode": "reproducible_regeneration",
+    "generator": "ml.preprocessing.phase1_closure.export_missing_phase1_bundle",
+    "source_type": "zip",
+    "seed": 42,
+    "split_method": "StratifiedGroupKFold",
+    "authoritative_reference": "docs/PHASE1_RECOVERED_EVIDENCE_REPORT.md"
+  }
+}

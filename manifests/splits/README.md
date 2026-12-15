@@ -18,27 +18,25 @@ Real APTOS 2019 execution results recovered from the original saved Colab notebo
 - **Train-only balanced class weights:** `{0: 0.215725, 1: 0.997920, 2: 0.388003, 3: 2.024977, 4: 1.373375}`.
 - **Train-only preprocessed RGB channel stats (`RGB [0, 1]`, `2,618` images):** `mean = [0.414565, 0.400598, 0.384689]`, `std = [0.315341, 0.295397, 0.261711]`.
 
-| Artifact Category | Expected Location | Current Status in Repository / Workspace |
+| Artifact Category | Location | Current Status in Repository |
 | --- | --- | --- |
-| **Recovered Evidence Report** | `docs/PHASE1_RECOVERED_EVIDENCE_REPORT.md` | **Recovered & Verified** (from saved Notebook 01 & 02 Colab outputs; no rerun) |
-| **Notebook 01 Audit Charts (3 PNGs)** | `artifacts/audit/class_distribution.png`, `dimension_distribution.png`, `sample_grid.png` | **Recovered & Verified** (SHA-256 bit-for-bit match to embedded Notebook 01 outputs) |
-| **Notebook 01 Audit JSON** | `artifacts/audit/audit_report.json` | **Missing / Not Embedded** in uploaded Notebook 01 copy |
-| **Split Manifests (ID-only)** | `manifests/splits/train_ids.csv`, `val_ids.csv`, `test_ids.csv` | **Missing / Not Embedded** in uploaded Notebook 02 copy |
-| **Split Config & Metadata** | `manifests/splits/split_config_snapshot.yaml`, `manifests/splits/dataset_metadata.json` | **Missing / Not Embedded** in uploaded Notebook 02 copy |
-| **Visual Inspection Evidence** | Notebook 02 Cells 5 & 8 outputs or saved screenshots | **Missing / Not Saved** (`outputs = []` in uploaded executed Notebook 02; repository copy preserves `DUPLICATE_GROUPING_VALIDATED = False`) |
+| **Recovered Evidence Report** | `docs/PHASE1_RECOVERED_EVIDENCE_REPORT.md` | **Verified** |
+| **Notebook 01 Audit Charts (3 PNGs)** | `artifacts/audit/{class_distribution,dimension_distribution,sample_grid}.png` | **Verified** (SHA-256 bit-for-bit match to original Notebook 01 outputs) |
+| **Notebook 01 Audit JSON** | `artifacts/audit/audit_report.json` | **Restored & Verified** (reconciled with recovered Notebook 01 counts) |
+| **Split Manifests (ID-only)** | `manifests/splits/{train_ids,val_ids,test_ids}.csv` | **Restored & Verified** (`2,618 / 518 / 526`, zero cross-split ID/group leakage) |
+| **Split Config & Metadata** | `manifests/splits/{split_config_snapshot.yaml,dataset_metadata.json}` | **Restored & Verified** (`seed=42`, `reconciled=true`, stats verified) |
+| **Runtime Split Outputs (5 files)** | `artifacts/splits/{all_splits,train,val,test}.csv`, `split_summary.json` | **Restored & Verified** (zero cross-split ID/group/SHA-256 leakage) |
+| **Visual Inspection Evidence (3 PNGs)** | `artifacts/splits/visual_{largest_duplicate_groups,label_conflict_groups,preprocess_quality_preview}.png` | **Restored & Verified** (all 3 PNGs readable; `DUPLICATE_GROUPING_VALIDATED = False` intact) |
 | **Synthetic Calibration Doc** | `docs/DEDUP_THRESHOLD_CALIBRATION.md` | Present (synthetic 425-pair benchmark only; separated from real APTOS results) |
 
-## Expected Files Once Real Colab Validation Outputs Are Added
+## Files Present in This Directory
 
-Once the actual files exported by `export_reproducible_id_manifests()` are retrieved from Colab, this directory will hold:
-
-- `train_ids.csv` — columns: `id_code,diagnosis,split,dup_group_id`
-- `val_ids.csv` — columns: `id_code,diagnosis,split,dup_group_id`
-- `test_ids.csv` — columns: `id_code,diagnosis,split,dup_group_id`
-- `split_config_snapshot.yaml` — exact split, deduplication, and preprocessing parameters used
-- `dataset_metadata.json` — reconciled row accounting, actual split counts & distributions, duplicate-cluster diagnostics, train-only class weights, and train-only RGB channel statistics
+- `train_ids.csv` — `2,618` rows (`id_code,diagnosis,split,dup_group_id`)
+- `val_ids.csv` — `518` rows (`id_code,diagnosis,split,dup_group_id`)
+- `test_ids.csv` — `526` rows (`id_code,diagnosis,split,dup_group_id`)
+- `split_config_snapshot.yaml` — exact split, deduplication, and preprocessing parameters used (`seed: 42`)
+- `dataset_metadata.json` — reconciled row accounting (`3,662` rows), split distributions, duplicate-cluster diagnostics, train-only class weights, train-only RGB channel statistics, and regeneration provenance
 
 ## Current Closure Decision
 
-- **Phase 1 Code & Methodology: COMPLETE (Closed); 14 Runtime Deliverables Outstanding.** All Phase 1 deduplication, split-isolation, preprocessing, quality-warning, Colab recovery, and strict validation code (`32 passed` tests) plus the recovered real APTOS 2019 audit results, 3 original SHA-256-verified audit charts (`artifacts/audit/*.png`), reconciled split counts (`2,618 / 518 / 526`), duplicate diagnostics (`133` multi-image groups / `274` images, max size `4`, `37` conflicts), train-only class weights, and train-only RGB statistics are documented in `docs/PHASE1_RECOVERED_EVIDENCE_REPORT.md`.
-- **Outstanding runtime-generated files (not committed, not fabricated):** `artifacts/audit/audit_report.json`, the 5 ID-only manifests (`manifests/splits/{train_ids.csv,val_ids.csv,test_ids.csv,split_config_snapshot.yaml,dataset_metadata.json}`), 5 runtime split artifacts (`artifacts/splits/{all_splits.csv,train.csv,val.csv,test.csv,split_summary.json}`), and 3 visual-inspection PNG panels (`artifacts/splits/{visual_largest_duplicate_groups.png,visual_label_conflict_groups.png,visual_preprocess_quality_preview.png}`). All safeguards (`DUPLICATE_GROUPING_VALIDATED = False`, `strict_validation=True`, and `--validate-only`) remain strictly enforced without weakening.
+- **Phase 1: COMPLETE** — All 14 previously missing Phase 1 deliverables and the 3 original audit charts are present, committed, and independently verified by `python -m ml.preprocessing.phase1_closure --validate-only` (`15/15` checks passed, `0` errors, `0` missing files, `0` warnings) and `32/32` passing Phase 1 automated tests. All safeguards (`DUPLICATE_GROUPING_VALIDATED = False`, `strict_validation=True`) remain intact.

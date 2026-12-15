@@ -1,8 +1,8 @@
 # RetinaGuard — Project Status
 
 **Last Updated:** 2026-12-15  
-**Active Branch:** `phase-1/verified-dedup-splits` (not merged to `main`; Phase 1 code & methodology closed)  
-**Overall Engineering Status:** Phase 1 Code & Methodology Complete (14 runtime deliverables outstanding); Phases 2–9 Codebase Scaffolded, Ready for Phase 2 Execution
+**Active Branch:** `phase-1/verified-dedup-splits` (Phase 1 COMPLETE; ready for PR review into `main`)  
+**Overall Engineering Status:** Phase 1 Fully Complete & Validated (15/15 strict checks, 32/32 tests); Phases 2–9 Codebase Ready for Real Colab GPU Training
 
 ---
 
@@ -10,7 +10,7 @@
 
 | Phase | Code Implemented | Locally Tested (Synthetic / Integration) | Real Colab Dataset / GPU Validated |
 | --- | --- | --- | --- |
-| **1. Dataset Preparation & Validation** | **Code & Methodology Complete** (`aptos_audit.py`, `colab_data.py`, `fundus.py`, `quality.py`, `dedup.py`, `isolation.py`, `splits.py`, `phase1_closure.py`, Notebooks 01 & 02; Notebook 02 Cell 6 safeguard preserved at `DUPLICATE_GROUPING_VALIDATED = False`) | Yes (`32 passed` across 6 Phase 1 test suites + strict `phase1_closure --validate-only` guard) | **Closed (Code & Methodology); 14 Runtime Deliverables Outstanding** — Real APTOS audit outputs, 3 SHA-256-verified audit charts (`artifacts/audit/*.png`), two-stage dedup diagnostics (`133` multi-image groups / `274` images, max size `4`, `37` label conflicts), reconciled splits (`2,618 / 518 / 526` across `3,521` unique groups; duplicate-group-aware, not patient-level), train-only weights & RGB stats are logged in `docs/PHASE1_RECOVERED_EVIDENCE_REPORT.md`; **outstanding (not committed):** `audit_report.json`, 5 ID-only `manifests/splits/` files, 5 runtime `artifacts/splits/` files, and 3 visual-inspection PNGs |
+| **1. Dataset Preparation & Validation** | **COMPLETE** (`aptos_audit.py`, `colab_data.py`, `fundus.py`, `quality.py`, `dedup.py`, `isolation.py`, `splits.py`, `phase1_closure.py`, Notebooks 01 & 02; Notebook 02 Cell 6 safeguard preserved at `DUPLICATE_GROUPING_VALIDATED = False`) | Yes (`32 passed` across 6 Phase 1 test suites + `15/15` strict `phase1_closure --validate-only` checks) | **COMPLETE** — All 14 recovered deliverables + 3 original SHA-256-verified audit charts (`artifacts/audit/*`, `manifests/splits/*`, `artifacts/splits/*`) independently validated (`3,662` rows -> `2,618 / 518 / 526` across `3,521` unique groups, `133` multi-image groups, `37` label conflicts, zero cross-split ID/group/SHA-256 leakage, duplicate-group-aware only since APTOS lacks patient IDs) |
 | **2. Model Development** | Yes (`ml/training/model.py`, `transforms.py`, `dataset.py`, `configs/model_training.yaml`) | Yes (`test_phase2_model.py`: 3/3 passed) | Ready for Colab GPU |
 | **3. Model Training & Optimisation** | Yes (`ml/training/trainer.py`, Notebook 03) | Yes (1-epoch train + checkpoint resume verified on synthetic ZIP) | **Pending** (run Notebook 03 on Colab GPU) |
 | **4. Evaluation & External Validation** | Yes (`ml/evaluation/metrics.py`, `evaluator.py`, `external.py`) | Yes (internal test + synthetic IDRiD + unavailable Messidor-2 verified) | **Pending** (real APTOS test + accessible IDRiD/Messidor-2 in Colab) |
@@ -33,10 +33,6 @@
 
 ## Outstanding Deliverables & Next-Phase Prerequisites
 
-1. **Phase 1 Outstanding Runtime Deliverables (14 files not committed — Colab runtime reset):** Phase 1 is closed from a **code and methodology** standpoint (all pipelines, safeguards, recovery notebooks, recovered audit charts, evidence report, and 32 Phase 1 tests complete; strict `phase1_closure --validate-only` intentionally preserved unweakened). The following 14 runtime-generated files remain outstanding until exported from a Colab APTOS run:
-   - `artifacts/audit/audit_report.json`
-   - `manifests/splits/{train_ids.csv,val_ids.csv,test_ids.csv,split_config_snapshot.yaml,dataset_metadata.json}`
-   - `artifacts/splits/{all_splits.csv,train.csv,val.csv,test.csv,split_summary.json}`
-   - `artifacts/splits/{visual_largest_duplicate_groups.png,visual_label_conflict_groups.png,visual_preprocess_quality_preview.png}`
+1. **Phase 1 Status:** **COMPLETE** on `phase-1/verified-dedup-splits` (all 14 deliverables restored, independently verified with `15/15` strict validator checks and `32/32` passing tests; ready for PR review into `main`).
 2. **Phase 2–6 Colab GPU Execution:** Ready to begin Phase 2 verification and Colab GPU training (`notebooks/03_train_evaluate_gradcam.ipynb`) once APTOS manifests are attached in Colab; external datasets (`IDRiD` / `Messidor-2`) remain independent and optional (`"status": "unavailable"` if not attached).
 3. **Merge to `main`:** Do not merge `phase-1/verified-dedup-splits` into `main` until explicitly approved.
