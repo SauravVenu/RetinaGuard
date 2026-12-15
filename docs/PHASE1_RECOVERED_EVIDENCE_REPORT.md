@@ -137,13 +137,15 @@ Computed strictly on the `2,618` training split images only:
 
 ## 5. Phase 1 Closure Status & Automated Safeguards
 
-- **Code & Methodology Status:** **COMPLETE (Closed on `phase-1/verified-dedup-splits`).** All Phase 1 modules (`aptos_audit.py`, `colab_data.py`, `fundus.py`, `quality.py`, `dedup.py`, `isolation.py`, `splits.py`, `phase1_closure.py`), recovery notebooks (`01_aptos_dataset_audit.ipynb`, `02_aptos_splits_and_preprocessing.ipynb`), 3 original SHA-256-verified audit charts (`artifacts/audit/*.png`), and 32 automated Phase 1 tests are complete and verified.
-- **Outstanding Runtime Deliverables (14 files — NOT committed, NOT fabricated):**
-  - `artifacts/audit/audit_report.json`
-  - `manifests/splits/{train_ids.csv,val_ids.csv,test_ids.csv,split_config_snapshot.yaml,dataset_metadata.json}`
-  - `artifacts/splits/{all_splits.csv,train.csv,val.csv,test.csv,split_summary.json}`
-  - `artifacts/splits/{visual_largest_duplicate_groups.png,visual_label_conflict_groups.png,visual_preprocess_quality_preview.png}`
-- **Unweakened Automated Validation:** `python -m ml.preprocessing.phase1_closure --validate-only` intentionally remains strict (`status = "BLOCKED"`, `errors = []`) while the 14 runtime deliverables above are absent from the repository; it confirms `DUPLICATE_GROUPING_VALIDATED = False` in Notebook 02 Cell 6 and SHA-256 integrity of all 3 recovered audit charts.
-- **Optional Future Colab Export:** Whenever those 14 runtime files are exported later (via `notebooks/01_aptos_dataset_audit.ipynb` or `ml.preprocessing.phase1_closure --export-bundle`), `--validate-only` automatically verifies exact reconciliation (`3,662` total; `2,618 / 518 / 526` splits; `3,521` unique groups; zero leakage).
+- **Phase 1 Status:** **COMPLETE (15/15 strict validator checks passed on `phase-1/verified-dedup-splits`).**
+- **Recovered & Validated Deliverables (All 14 Previously Missing Files Restored + 3 Original Audit Charts Preserved):**
+  - Audit JSON & 3 original charts: `artifacts/audit/{audit_report.json,class_distribution.png,dimension_distribution.png,sample_grid.png}`
+  - Five ID-only manifests: `manifests/splits/{train_ids.csv,val_ids.csv,test_ids.csv,split_config_snapshot.yaml,dataset_metadata.json}`
+  - Five runtime split artifacts: `artifacts/splits/{all_splits.csv,train.csv,val.csv,test.csv,split_summary.json}`
+  - Three visual-inspection PNG panels: `artifacts/splits/{visual_largest_duplicate_groups.png,visual_label_conflict_groups.png,visual_preprocess_quality_preview.png}` (`1337×1856`, `1000×1856`, `924×1916` RGBA)
+- **Independent Strict Validation (`python -m ml.preprocessing.phase1_closure --validate-only`):**
+  - `phase1_complete: true`, `status: "COMPLETE"`, `passed_checks: 15`, `missing_files: []`, `errors: []`, `warnings: []`.
+  - Confirms `DUPLICATE_GROUPING_VALIDATED = False` + `RuntimeError` guard intact in `notebooks/02_aptos_splits_and_preprocessing.ipynb`, bit-for-bit SHA-256 integrity of all 3 original audit charts, zero cross-split `id_code` / `dup_group_id` / `sha256` leakage, and exact reconciliation to `3,662` rows (`train=2,618`, `val=518`, `test=526`; `3,521` unique groups; exact per-class counts, train-only class weights, and train-only RGB stats).
+
 
 

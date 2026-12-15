@@ -26,16 +26,25 @@ def _make_png(seed: int) -> bytes:
     return buf.getvalue()
 
 
-def test_phase3_preflight_blocks_on_repo_until_phase1_and_gpu_ready() -> None:
+def test_phase3_preflight_passes_phase1_gate_and_blocks_only_on_local_aptos_and_gpu() -> None:
     report = run_phase3_preflight(repo_root=".")
+    assert report["phase1_validator"]["status"] == "COMPLETE"
+    assert report["phase1_validator"]["missing_files"] == []
+    assert report["phase1_validator"]["errors"] == []
+    assert report["manifest_isolation"]["leakage_verified"] is True
+    assert report["manifest_isolation"]["total_rows"] == 3662
+    assert report["manifest_isolation"]["split_counts"] == {
+        "train": 2618,
+        "val": 518,
+        "test": 526,
+    }
     assert report["ready_for_real_training"] is False
     assert report["status"] == "BLOCKED"
-    assert report["phase1_validator"]["status"] == "BLOCKED"
     assert report["dataset_integrity"]["readable_train_csv"] is False
     assert report["storage"]["free_gb"] > 0
     assert report["baseline_experiment_config"]["model"]["architecture"] == "efficientnet_b0"
     assert report["baseline_experiment_config"]["training"]["seed"] == 42
-    assert len(report["blockers"]) >= 3
+    assert len(report["blockers"]) == 2  # Missing local APTOS archive + no local CUDA GPU
 
     with pytest.raises(RuntimeError, match="Phase 3 real training BLOCKED"):
         run_phase3_real_training(repo_root=".")
