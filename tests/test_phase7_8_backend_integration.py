@@ -217,3 +217,72 @@ def test_predict_offloads_to_threadpool_preserves_singleton_and_handles_errors(
         )
         assert r_recover.status_code == 200
         assert id(app.state.predictor) == singleton_id
+
+
+def test_concurrent_http_requests_preserve_gradcam_isolation_and_class_ordering(
+    tmp_path: Path,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    ckpt_path = tmp_path / "final_efficientnet_b0.pt"
+    model = build_model(ModelConfig(pretrained=False))
+    save_model_checkpoint(model, ckpt_path, epoch=4, metrics={"macro_f1": 0.64})
+
+    app = create_app(checkpoint_path=str(ckpt_path), allow_untrained_fallback=False)
+    valid_png = _make_fundus_png_bytes(blur=False)
+    blurry_png = _make_fundus_png_bytes(blur=True)
+
+    expected_labels = ["No DR", "Mild", "Moderate", "Severe", "Proliferative DR"]
+
+    with TestClient(app) as client:
+        # Also verify negative target_class is rejected with 422.
+        r_neg = client.post(
+            "/predict",
+            params={"target_class": "-1"},
+            files={"file": ("fundus.png", valid_png, "image/png")},
+        )
+        assert r_neg.status_code == 422
+
+        singleton_id = id(app.state.predictor)
+
+        def _send_request(idx: int) -> tuple[int, dict]:
+            if idx == 5:
+                resp = client.get("/health")
+                return resp.status_code, resp.json()
+            use_cam = idx % 2 == 0
+            payload = valid_png if idx % 2 == 0 else blurry_png
+            params = {"include_gradcam": str(use_cam).lower()}
+            if use_cam:
+                params["target_class"] = str(idx % 5)
+            resp = client.post(
+                "/predict",
+                params=params,
+                files={"file": (f"fundus_{idx}.png", payload, "image/png")},
+            )
+            return resp.status_code, resp.json()
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            outcomes = list(pool.map(_send_request, range(6)))
+
+        for idx, (status_code, body) in enumerate(outcomes):
+            assert status_code == 200
+            if idx == 5:
+                assert body["status"] == "ok"
+                continue
+            grades = [p["grade"] for p in body["probabilities"]]
+            labels = [p["label"] for p in body["probabilities"]]
+            probs = [p["probability"] for p in body["probabilities"]]
+            assert grades == [0, 1, 2, 3, 4]
+            assert labels == expected_labels
+            assert np.isclose(sum(probs), 1.0, atol=1e-4)
+            if idx % 2 == 0:
+                uri = body["explainability"]["gradcam_overlay_data_uri"]
+                assert isinstance(uri, str) and uri.startswith("data:image/png;base64,")
+                assert body["explainability"]["target_class"] == idx % 5
+            else:
+                assert body["explainability"]["gradcam_overlay_data_uri"] is None
+
+        assert id(app.state.predictor) == singleton_id
+        target_layer = app.state.predictor.model.get_gradcam_target_layer()
+        assert len(target_layer._forward_hooks) == 0
+        assert len(target_layer._backward_hooks) == 0
