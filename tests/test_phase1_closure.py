@@ -149,3 +149,55 @@ def test_export_missing_phase1_bundle_and_validate_end_to_end(tmp_path: Path) ->
             strict_validation=True,
         )
     assert not (tmp_path / "should_not_exist.zip").exists()
+
+    # Reusing freshly generated audit_report.json preserves existing audit charts untouched.
+    chart_marker = repo / "artifacts" / "audit" / "class_distribution.png"
+    chart_mtime_before = chart_marker.stat().st_mtime_ns
+    bundle_zip_2 = tmp_path / "out_bundle_reuse.zip"
+    res2 = export_missing_phase1_bundle(
+        source_path=aptos_zip,
+        repo_root=repo,
+        bundle_path=bundle_zip_2,
+        allow_kaggle_download=False,
+        check_authoritative_aptos=False,
+        reuse_existing_audit_json=True,
+    )
+    assert res2["validation"]["phase1_complete"] is True
+    assert chart_marker.stat().st_mtime_ns == chart_mtime_before
+
+
+def test_notebook01_and_notebook02_phase1_recovery_invariants() -> None:
+    import ast
+
+    nb01 = json.loads(Path("notebooks/01_aptos_dataset_audit.ipynb").read_text(encoding="utf-8"))
+    nb01_code = [c for c in nb01["cells"] if c.get("cell_type") == "code"]
+    nb01_src = "\n".join("".join(c["source"]) for c in nb01_code)
+    assert 'REPO_BRANCH = "phase-1/verified-dedup-splits"' in nb01_src
+    assert "MOUNT_GOOGLE_DRIVE = False" in nb01_src
+    assert "EXTRACT_ARCHIVE_IF_NEEDED = False" in nb01_src
+    assert "KAGGLE_API_TOKEN" in nb01_src
+    assert "write_charts=not charts_present" in nb01_src
+    assert "export_missing_phase1_bundle" in nb01_src
+    assert "reuse_existing_audit_json=True" in nb01_src
+    assert "strict_validation=True" in nb01_src
+    assert "retinaguard_phase1_missing_deliverables.zip" in nb01_src
+    for c in nb01_code:
+        ast.parse("".join(c["source"]))
+
+    nb02 = json.loads(
+        Path("notebooks/02_aptos_splits_and_preprocessing.ipynb").read_text(encoding="utf-8")
+    )
+    nb02_code = [c for c in nb02["cells"] if c.get("cell_type") == "code"]
+    nb02_src = "\n".join("".join(c["source"]) for c in nb02_code)
+    assert 'REPO_BRANCH = "phase-1/verified-dedup-splits"' in nb02_src
+    assert "MOUNT_GOOGLE_DRIVE = False" in nb02_src
+    assert "EXTRACT_ARCHIVE_IF_NEEDED = False" in nb02_src
+    assert "KAGGLE_API_TOKEN" in nb02_src
+    assert "DUPLICATE_GROUPING_VALIDATED = False" in nb02_src
+    assert "DUPLICATE_GROUPING_VALIDATED = True" not in nb02_src
+    assert "visual_largest_duplicate_groups.png" in nb02_src
+    assert "visual_label_conflict_groups.png" in nb02_src
+    assert "visual_preprocess_quality_preview.png" in nb02_src
+    assert "validate_phase1_artifacts" in nb02_src
+    for c in nb02_code:
+        ast.parse("".join(c["source"]))

@@ -663,6 +663,7 @@ def export_missing_phase1_bundle(
     allow_kaggle_download: bool = True,
     check_authoritative_aptos: bool = True,
     strict_validation: bool = True,
+    reuse_existing_audit_json: bool = False,
 ) -> dict[str, Any]:
     """Generate ONLY missing Phase 1 artifacts against APTOS and zip them cleanly.
 
@@ -689,21 +690,29 @@ def export_missing_phase1_bundle(
     # 1. Generate audit_report.json ONLY (do not overwrite the 3 already-recovered PNGs).
     audit_dir = root / "artifacts" / "audit"
     audit_dir.mkdir(parents=True, exist_ok=True)
+    audit_json_path = audit_dir / "audit_report.json"
     charts_present = all(
         (audit_dir / fname).exists()
         for fname in AUTHORITATIVE_APTOS_EVIDENCE["recovered_audit_chart_sha256"]
     )
-    print(
-        f"[2/5] Generating missing artifacts/audit/audit_report.json "
-        f"(preserve_existing_3_charts={charts_present})...",
-        flush=True,
-    )
-    run_aptos_audit(
-        source_path=resolved_source,
-        output_dir=audit_dir,
-        config=AuditConfig(near_dup_hamming_threshold=4, samples_per_class=4, seed=42),
-        write_charts=not charts_present,
-    )
+    if reuse_existing_audit_json and audit_json_path.exists():
+        print(
+            f"[2/5] Reusing freshly generated {audit_json_path} "
+            f"(preserve_existing_3_charts={charts_present})...",
+            flush=True,
+        )
+    else:
+        print(
+            f"[2/5] Generating missing artifacts/audit/audit_report.json "
+            f"(preserve_existing_3_charts={charts_present})...",
+            flush=True,
+        )
+        run_aptos_audit(
+            source_path=resolved_source,
+            output_dir=audit_dir,
+            config=AuditConfig(near_dup_hamming_threshold=4, samples_per_class=4, seed=42),
+            write_charts=not charts_present,
+        )
 
     # 2. Generate verified splits, runtime manifests, and ID-only manifests.
     print(
