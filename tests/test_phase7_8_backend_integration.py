@@ -103,3 +103,117 @@ def test_fastapi_end_to_end_health_prediction_gradcam_and_invalid_rejections(tmp
             files={"file": ("empty.png", b"", "image/png")},
         )
         assert resp_empty.status_code == 400
+
+
+def test_predict_offloads_to_threadpool_preserves_singleton_and_handles_errors(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    import threading
+
+    import backend.main as backend_main
+
+    ckpt_path = tmp_path / "final_efficientnet_b0.pt"
+    model = build_model(ModelConfig(pretrained=False))
+    save_model_checkpoint(model, ckpt_path, epoch=2, metrics={"macro_f1": 0.61})
+
+    threadpool_calls: list[tuple[int, int]] = []
+    orig_run_in_threadpool = backend_main.run_in_threadpool
+
+    async def _spy_run_in_threadpool(func, *args, **kwargs):
+        loop_thread_id = threading.get_ident()
+        worker_thread_holder: list[int] = []
+
+        def _wrapped(*w_args, **w_kwargs):
+            worker_thread_holder.append(threading.get_ident())
+            return func(*w_args, **w_kwargs)
+
+        out = await orig_run_in_threadpool(_wrapped, *args, **kwargs)
+        threadpool_calls.append((loop_thread_id, worker_thread_holder[0]))
+        return out
+
+    monkeypatch.setattr(backend_main, "run_in_threadpool", _spy_run_in_threadpool)
+
+    app = create_app(checkpoint_path=str(ckpt_path), allow_untrained_fallback=False)
+    valid_png = _make_fundus_png_bytes(blur=False)
+
+    expected_frontend_keys = {
+        "predicted_grade",
+        "predicted_label",
+        "interpretation",
+        "confidence",
+        "probabilities",
+        "uncertainty",
+        "quality",
+        "explainability",
+        "model_info",
+        "disclaimer",
+    }
+
+    with TestClient(app) as client:
+        singleton_id = id(app.state.predictor)
+
+        # 1. Prediction executes via run_in_threadpool off the event loop thread.
+        r1 = client.post(
+            "/predict",
+            params={"include_gradcam": "true", "target_class": "2"},
+            files={"file": ("fundus1.png", valid_png, "image/png")},
+        )
+        assert r1.status_code == 200
+        b1 = r1.json()
+        assert expected_frontend_keys.issubset(b1.keys())
+        assert b1["explainability"]["target_class"] == 2
+        assert b1["explainability"]["gradcam_overlay_data_uri"] is not None
+        assert len(threadpool_calls) == 1
+        assert threadpool_calls[0][0] != threadpool_calls[0][1]
+
+        # 2. Second request with include_gradcam=false reuses the exact same singleton predictor.
+        r2 = client.post(
+            "/predict",
+            params={"include_gradcam": "false"},
+            files={"file": ("fundus2.png", valid_png, "image/png")},
+        )
+        assert r2.status_code == 200
+        b2 = r2.json()
+        assert expected_frontend_keys.issubset(b2.keys())
+        assert b2["explainability"]["gradcam_overlay_data_uri"] is None
+        assert id(app.state.predictor) == singleton_id
+        assert len(threadpool_calls) == 2
+
+        # 3. Validation guards: out-of-range target_class (422) and oversized upload (413).
+        r_bad_cls = client.post(
+            "/predict",
+            params={"target_class": "5"},
+            files={"file": ("fundus.png", valid_png, "image/png")},
+        )
+        assert r_bad_cls.status_code == 422
+
+        oversized = b"\x00" * (backend_main.MAX_UPLOAD_BYTES + 1)
+        r_big = client.post(
+            "/predict",
+            files={"file": ("huge.png", oversized, "image/png")},
+        )
+        assert r_big.status_code == 413
+
+        # 4. Unexpected inference exception returns 500 and leaves singleton predictor usable.
+        orig_predict_bytes = app.state.predictor.predict_bytes
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("Simulated inference crash")
+
+        monkeypatch.setattr(app.state.predictor, "predict_bytes", _boom)
+        r_err = client.post(
+            "/predict",
+            files={"file": ("fundus_err.png", valid_png, "image/png")},
+        )
+        assert r_err.status_code == 500
+        assert "Inference failed unexpectedly" in r_err.json()["detail"]
+
+        # Restore and confirm subsequent request succeeds cleanly on the same singleton.
+        monkeypatch.setattr(app.state.predictor, "predict_bytes", orig_predict_bytes)
+        r_recover = client.post(
+            "/predict",
+            files={"file": ("fundus_ok.png", valid_png, "image/png")},
+        )
+        assert r_recover.status_code == 200
+        assert id(app.state.predictor) == singleton_id

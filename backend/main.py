@@ -16,6 +16,7 @@ from typing import Optional
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
 
 from backend.schemas import HealthResponse, PredictionResponse
 from ml.inference.predictor import EDUCATIONAL_DISCLAIMER, RetinaGuardPredictor
@@ -127,7 +128,8 @@ def create_app(
 
         predictor: RetinaGuardPredictor = app.state.predictor
         try:
-            result = predictor.predict_bytes(
+            result = await run_in_threadpool(
+                predictor.predict_bytes,
                 payload,
                 include_gradcam=include_gradcam,
                 target_class=target_class,
