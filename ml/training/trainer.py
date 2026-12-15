@@ -30,7 +30,11 @@ import torch
 import torch.nn as nn
 import yaml
 
-from ml.evaluation.metrics import compute_classification_metrics, plot_confusion_matrix
+from ml.evaluation.metrics import (
+    compute_classification_metrics,
+    plot_confusion_matrix,
+    plot_training_curves,
+)
 from ml.preprocessing.fundus import PreprocessingConfig, load_preprocessing_config
 from ml.preprocessing.isolation import compute_train_class_weights
 from ml.training.dataset import (
@@ -427,6 +431,10 @@ def train_efficientnet(
             title=f"Validation Confusion Matrix (Best Epoch {best_epoch})",
         )
 
+    curves_path = out_dir / "training_curves.png"
+    if history:
+        plot_training_curves(history, curves_path)
+
     config_snapshot_path = out_dir / "training_config_snapshot.yaml"
     config_snapshot_payload = {
         "model": asdict(model_config),
@@ -460,6 +468,7 @@ def train_efficientnet(
             "training_history": str(history_path),
             "validation_report": str(val_report_path),
             "validation_confusion_matrix": str(cm_path),
+            "training_curves": str(curves_path),
             "config_snapshot": str(config_snapshot_path),
         },
     }
@@ -474,6 +483,7 @@ def train_efficientnet(
         "training_history": str(history_path),
         "validation_report": str(val_report_path),
         "validation_confusion_matrix": str(cm_path),
+        "training_curves": str(curves_path),
         "config_snapshot": str(config_snapshot_path),
         "experiment_metadata": str(experiment_meta_path),
         "best_epoch": best_epoch,

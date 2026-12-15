@@ -181,3 +181,46 @@ def plot_confusion_matrix(
     fig.savefig(out, bbox_inches="tight")
     plt.close(fig)
     return out
+
+
+def plot_training_curves(
+    history: Sequence[dict[str, Any]],
+    output_path: str | Path,
+    title: str = "RetinaGuard EfficientNet-B0 Training Curves",
+) -> Path:
+    """Save a 2-panel training/validation loss and metric curve PNG figure."""
+    if not history:
+        raise ValueError("Cannot plot training curves from empty history.")
+
+    epochs = [int(item["epoch"]) for item in history]
+    train_loss = [float(item["train_loss"]) for item in history]
+    val_loss = [float(item["val_loss"]) for item in history]
+    val_macro_f1 = [float(item["val_macro_f1"]) for item in history]
+    val_bal_acc = [float(item["val_balanced_accuracy"]) for item in history]
+    val_qwk = [float(item["val_qwk"]) for item in history]
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.5, 4.4), dpi=140)
+    ax1.plot(epochs, train_loss, marker="o", label="Train Loss")
+    ax1.plot(epochs, val_loss, marker="s", label="Val Loss")
+    ax1.set_xlabel("Epoch")
+    ax1.set_ylabel("Cross-Entropy Loss")
+    ax1.set_title("Loss per Epoch")
+    ax1.grid(True, linestyle="--", alpha=0.4)
+    ax1.legend()
+
+    ax2.plot(epochs, val_macro_f1, marker="o", label="Val Macro-F1")
+    ax2.plot(epochs, val_bal_acc, marker="s", label="Val Balanced Acc")
+    ax2.plot(epochs, val_qwk, marker="^", label="Val QWK")
+    ax2.set_xlabel("Epoch")
+    ax2.set_ylabel("Score")
+    ax2.set_title("Validation Metrics per Epoch")
+    ax2.grid(True, linestyle="--", alpha=0.4)
+    ax2.legend()
+
+    fig.suptitle(title, fontsize=11, fontweight="bold")
+    fig.tight_layout()
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, bbox_inches="tight")
+    plt.close(fig)
+    return out

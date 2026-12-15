@@ -105,6 +105,8 @@ def test_phase3_preflight_and_resumable_runner_on_synthetic_fixture(tmp_path: Pa
     )
     assert Path(res1["preflight_report"]).is_file()
     assert Path(res1["last_checkpoint"]).is_file()
+    assert Path(res1["training_curves"]).is_file()
+    assert Path(res1["training_curves"]).stat().st_size > 0
 
     # Preflight now detects resumable last_checkpoint.pt automatically
     pre2 = run_phase3_preflight(
