@@ -2,7 +2,7 @@
 
 This document records the empirical evaluation behind the default two-stage near-duplicate detection thresholds in `configs/splits.yaml` and `ml/preprocessing/dedup.py`.
 
-> **Validation Scope Notice:** The benchmark measurements below were executed locally on **synthetic retinal fundus perturbations** (`425` pairs). Real APTOS 2019 (3,662 labelled images) validation has **not yet been claimed** and must be confirmed in Google Colab via `notebooks/02_aptos_splits_and_preprocessing.ipynb` (Cells 4–5: threshold sensitivity table + side-by-side visual inspection of the largest and label-conflicting groups).
+> **Validation Scope Notice:** The benchmark measurements below were executed locally on **synthetic retinal fundus perturbations** (`425` pairs) and remain strictly separated from real-dataset metrics. The recovered real APTOS 2019 (3,662 labelled images) Stage-2 threshold sensitivity table (`0.85/0.75` through `0.95/0.85`) and duplicate-group diagnostics (`133` multi-image groups / `274` images, max size `4`, `0` blocked chains, `37` label-conflict groups) are recorded in [`docs/PHASE1_RECOVERED_EVIDENCE_REPORT.md`](PHASE1_RECOVERED_EVIDENCE_REPORT.md); the 3 visual-inspection PNGs and ID-only manifest files remain listed there as outstanding runtime deliverables.
 
 ---
 
