@@ -315,9 +315,16 @@ def test_metrics_computation_covers_weighted_f1_per_class_and_confusion_matrix()
     assert np.asarray(res["confusion_matrix"]).sum() == len(y_true)
 
 
-def test_real_training_readiness_honestly_reports_missing_local_phase1_artifacts() -> None:
+def test_real_training_readiness_verifies_phase1_manifests_and_local_gpu_status() -> None:
     readiness = check_training_readiness(manifest_dir="manifests/splits")
-    assert readiness["ready_for_real_training"] is False
-    assert "train_ids.csv" in readiness["missing_manifests"]
+    assert readiness["missing_manifests"] == []
+    assert readiness["manifest_isolation"]["leakage_verified"] is True
+    assert readiness["manifest_isolation"]["total_rows"] == 3662
+    assert readiness["manifest_isolation"]["split_counts"] == {
+        "train": 2618,
+        "val": 518,
+        "test": 526,
+    }
     assert readiness["dataset_source_found"] is None
-    assert len(readiness["blockers"]) >= 2
+    assert readiness["ready_for_real_training"] is False
+    assert len(readiness["blockers"]) >= 1

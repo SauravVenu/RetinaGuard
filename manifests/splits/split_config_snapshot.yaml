@@ -1,0 +1,30 @@
+dataset: aptos2019
+seed: 42
+ratios:
+  train: 0.7
+  val: 0.15
+  test: 0.15
+dedup:
+  border_threshold: 10
+  min_crop_fraction: 0.25
+  thumb_size: 64
+  hash_size: 8
+  phash_highfreq_factor: 4
+  max_phash_distance: 12
+  max_dhash_distance: 12
+  min_ncc: 0.88
+  min_ssim: 0.8
+  max_cluster_phash_diameter: 14
+  max_cluster_dhash_diameter: 14
+  min_cluster_ncc: 0.85
+  min_cluster_ssim: 0.75
+  max_cluster_size: 20
+preprocessing:
+  target_size: 224
+  border_threshold: 10
+  min_crop_fraction: 0.25
+  normalization_method: ben_graham_clahe
+  ben_graham_sigma_ratio: 0.033
+  clahe_clip_limit: 2.0
+  clahe_tile_grid_size: 8
+  max_input_pixels: 40000000
