@@ -37,6 +37,7 @@ from ml.evaluation.metrics import (
 )
 from ml.preprocessing.fundus import PreprocessingConfig, load_preprocessing_config
 from ml.preprocessing.isolation import compute_train_class_weights
+from ml.training.cache import build_preprocessed_cache
 from ml.training.dataset import (
     create_dataloaders,
     load_manifest_rows,
@@ -74,6 +75,7 @@ class TrainingConfig:
     selection_metric: str = "macro_f1"
     grad_clip_norm: float = 1.0
     checkpoint_dir: str = "artifacts/checkpoints/efficientnet_b0"
+    preprocessed_cache_dir: str | None = None
 
 
 def load_training_config(
@@ -99,6 +101,9 @@ def load_training_config(
         selection_metric=str(tr.get("selection_metric", "macro_f1")),
         grad_clip_norm=float(tr.get("grad_clip_norm", 1.0)),
         checkpoint_dir=str(tr.get("checkpoint_dir", "artifacts/checkpoints/efficientnet_b0")),
+        preprocessed_cache_dir=(
+            str(tr["preprocessed_cache_dir"]) if tr.get("preprocessed_cache_dir") else None
+        ),
     )
 
     aug = data.get("augmentation", {})
@@ -199,6 +204,8 @@ def train_efficientnet(
     output_dir: str | Path | None = None,
     resume_from: str | Path | None = None,
     device: str | torch.device | None = None,
+    preprocessed_cache_dir: str | Path | None = None,
+    verbose: bool = True,
 ) -> dict[str, Any]:
     """Train EfficientNet-B0 on Phase 1 ``train`` split and checkpoint best on ``val``."""
     set_global_seed(training_config.seed)
@@ -213,24 +220,44 @@ def train_efficientnet(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     prep_cfg = preprocessing_config or PreprocessingConfig(target_size=model_config.image_size)
+
+    # Enforce Phase 1 cross-split ID & duplicate-group isolation before loading any images.
+    isolation_summary = validate_manifest_isolation(manifest_dir)
+
+    # Optional deterministic 224x224 preprocessing cache (strictly per-image, zero leakage).
+    active_cache_dir = preprocessed_cache_dir or training_config.preprocessed_cache_dir
+    cache_meta: dict[str, Any] | None = None
+    loader_source: str | Path = source_path
+    use_cached_inputs = False
+    if active_cache_dir is not None:
+        cache_meta = build_preprocessed_cache(
+            source_path=source_path,
+            manifest_dir=manifest_dir,
+            cache_dir=active_cache_dir,
+            preprocessing_config=prep_cfg,
+            splits=("train", "val"),
+            verbose=verbose,
+        )
+        loader_source = Path(active_cache_dir)
+        use_cached_inputs = True
+
     train_tf = build_train_transform(
         preprocessing_config=prep_cfg,
         normalization_mean=model_config.normalization_mean,
         normalization_std=model_config.normalization_std,
         augmentation_config=augmentation_config,
+        skip_opencv_preprocessing=use_cached_inputs,
     )
     eval_tf = build_eval_transform(
         preprocessing_config=prep_cfg,
         normalization_mean=model_config.normalization_mean,
         normalization_std=model_config.normalization_std,
+        skip_opencv_preprocessing=use_cached_inputs,
     )
-
-    # Enforce Phase 1 cross-split ID & duplicate-group isolation before loading any images.
-    isolation_summary = validate_manifest_isolation(manifest_dir)
 
     loaders = create_dataloaders(
         manifest_dir=manifest_dir,
-        source_path=source_path,
+        source_path=loader_source,
         train_transform=train_tf,
         eval_transform=eval_tf,
         batch_size=training_config.batch_size,
@@ -301,12 +328,27 @@ def train_efficientnet(
         best_val_metrics = dict(prev_meta.get("best_val_metrics", {}))
         epochs_without_improvement = int(prev_meta.get("epochs_without_improvement", 0))
         history = list(prev_meta.get("history", []))
+        if verbose:
+            print(
+                f"[train] Resuming from {resume_from} at epoch {start_epoch}/{training_config.epochs} "
+                f"(best_epoch={best_epoch}, best_{training_config.selection_metric}={best_score:.4f}, "
+                f"no_improve={epochs_without_improvement}/{training_config.early_stopping_patience})",
+                flush=True,
+            )
 
     best_ckpt_path = out_dir / "best_checkpoint.pt"
     last_ckpt_path = out_dir / "last_checkpoint.pt"
     selection_key = training_config.selection_metric
     early_stopped = False
     t_start = time.time()
+
+    if verbose:
+        print(
+            f"[train] EfficientNet-B0 | device={resolved_device} | amp={use_amp} | "
+            f"batch_size={training_config.batch_size} | epochs={start_epoch}..{training_config.epochs} | "
+            f"cached_224={use_cached_inputs} | output_dir={out_dir}",
+            flush=True,
+        )
 
     for epoch in range(start_epoch, training_config.epochs + 1):
         epoch_t0 = time.time()
@@ -401,8 +443,25 @@ def train_efficientnet(
             extra_metadata=last_extra,
         )
 
+        if verbose:
+            best_tag = " [NEW BEST]" if improved else ""
+            print(
+                f"Epoch {epoch:02d}/{training_config.epochs:02d} | "
+                f"train_loss={train_loss:.4f} | val_loss={val_metrics['val_loss']:.4f} | "
+                f"val_acc={val_metrics['accuracy']:.4f} | val_bal_acc={val_metrics['balanced_accuracy']:.4f} | "
+                f"val_macro_f1={val_metrics['macro_f1']:.4f} | val_qwk={val_metrics['quadratic_weighted_kappa']:.4f} | "
+                f"lr={current_lr:.2e} | {epoch_sec:.1f}s{best_tag}",
+                flush=True,
+            )
+
         if epochs_without_improvement >= training_config.early_stopping_patience:
             early_stopped = True
+            if verbose:
+                print(
+                    f"[train] Early stopping triggered at epoch {epoch} "
+                    f"(patience={training_config.early_stopping_patience}, best_epoch={best_epoch}).",
+                    flush=True,
+                )
             break
 
     total_duration_sec = round(time.time() - t_start, 2)
@@ -459,6 +518,7 @@ def train_efficientnet(
         "best_selection_score": round(best_score, 4),
         "total_duration_sec": total_duration_sec,
         "manifest_isolation": isolation_summary,
+        "preprocessed_cache": cache_meta,
         "train_class_weights": class_weights_dict,
         "runtime": runtime_meta,
         "config": config_snapshot_payload,

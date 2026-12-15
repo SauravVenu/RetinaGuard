@@ -42,12 +42,14 @@ class RetinalTransformPipeline:
         normalization_std: tuple[float, float, float] = (0.229, 0.224, 0.225),
         is_train: bool = False,
         augmentation_config: AugmentationConfig | None = None,
+        skip_opencv_preprocessing: bool = False,
     ) -> None:
         self.preprocessing_config = preprocessing_config or PreprocessingConfig()
         self.normalization_mean = normalization_mean
         self.normalization_std = normalization_std
         self.is_train = is_train
         self.augmentation_config = augmentation_config or AugmentationConfig()
+        self.skip_opencv_preprocessing = bool(skip_opencv_preprocessing)
 
         steps: list[Callable] = []
         if self.is_train:
@@ -80,6 +82,13 @@ class RetinalTransformPipeline:
 
     def __call__(self, image: np.ndarray | Image.Image) -> torch.Tensor:
         """Return normalized float32 tensor of shape ``(3, target_size, target_size)``."""
+        if self.skip_opencv_preprocessing:
+            pil_img = (
+                image.convert("RGB")
+                if isinstance(image, Image.Image)
+                else Image.fromarray(image, mode="RGB")
+            )
+            return self._torch_transform(pil_img)
         processed_rgb = self.preprocess_rgb(image)
         pil_img = Image.fromarray(processed_rgb, mode="RGB")
         return self._torch_transform(pil_img)
@@ -90,6 +99,7 @@ def build_train_transform(
     normalization_mean: tuple[float, float, float] = (0.485, 0.456, 0.406),
     normalization_std: tuple[float, float, float] = (0.229, 0.224, 0.225),
     augmentation_config: AugmentationConfig | None = None,
+    skip_opencv_preprocessing: bool = False,
 ) -> RetinalTransformPipeline:
     """Create the training transform pipeline (OpenCV preprocessing + augmentations)."""
     return RetinalTransformPipeline(
@@ -98,6 +108,7 @@ def build_train_transform(
         normalization_std=normalization_std,
         is_train=True,
         augmentation_config=augmentation_config,
+        skip_opencv_preprocessing=skip_opencv_preprocessing,
     )
 
 
@@ -105,6 +116,7 @@ def build_eval_transform(
     preprocessing_config: PreprocessingConfig | None = None,
     normalization_mean: tuple[float, float, float] = (0.485, 0.456, 0.406),
     normalization_std: tuple[float, float, float] = (0.229, 0.224, 0.225),
+    skip_opencv_preprocessing: bool = False,
 ) -> RetinalTransformPipeline:
     """Create the deterministic validation/test/inference transform pipeline."""
     return RetinalTransformPipeline(
@@ -112,4 +124,5 @@ def build_eval_transform(
         normalization_mean=normalization_mean,
         normalization_std=normalization_std,
         is_train=False,
+        skip_opencv_preprocessing=skip_opencv_preprocessing,
     )

@@ -128,5 +128,110 @@ def test_notebook03_enforces_phase3_preflight_and_no_silent_splits() -> None:
     assert 'REPO_BRANCH = "phase-3/real-aptos-training"' in src
     assert "run_phase3_preflight" in src
     assert "create_leakage_resistant_splits" not in src
+    assert "PREPROCESSED_CACHE_DIR" in src
     for c in code_cells:
         ast.parse("".join(c["source"]))
+
+
+def test_deterministic_cache_equivalence_resume_from_uncached_ckpt_and_live_logs(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import torch
+    from ml.preprocessing.fundus import PreprocessingConfig
+    from ml.training.cache import build_preprocessed_cache
+    from ml.training.model import ModelConfig
+    from ml.training.trainer import TrainingConfig, load_training_config, train_efficientnet
+    from ml.training.transforms import build_eval_transform
+
+    # Verify original 15-epoch config is unchanged and T4 config loads cleanly.
+    _, base_tr, _, _ = load_training_config("configs/model_training.yaml")
+    _, t4_tr, _, _ = load_training_config("configs/model_training_colab_t4.yaml")
+    assert base_tr.epochs == 15 and base_tr.batch_size == 32 and base_tr.preprocessed_cache_dir is None
+    assert t4_tr.epochs == 15 and t4_tr.batch_size == 64 and t4_tr.preprocessed_cache_dir == "/content/cache_224"
+
+    # Build 15-image synthetic ZIP & manifests
+    zip_path = tmp_path / "synth_aptos.zip"
+    manifest_dir = tmp_path / "manifests"
+    manifest_dir.mkdir()
+    sample_raw_bytes: bytes | None = None
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        for split, offset in (("train", 10), ("val", 30), ("test", 50)):
+            lines = ["id_code,diagnosis,split,dup_group_id"]
+            for g in range(5):
+                img_id = f"{split}_g{g}"
+                png = _make_png(offset + g)
+                if img_id == "train_g0":
+                    sample_raw_bytes = png
+                zf.writestr(f"train_images/{img_id}.png", png)
+                lines.append(f"{img_id},{g},{split},grp_{img_id}")
+            (manifest_dir / f"{split}_ids.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    prep_cfg = PreprocessingConfig(target_size=224)
+    cache_dir = tmp_path / "cache_224"
+    cache_meta = build_preprocessed_cache(
+        source_path=zip_path,
+        manifest_dir=manifest_dir,
+        cache_dir=cache_dir,
+        preprocessing_config=prep_cfg,
+        splits=("train", "val"),
+        verbose=False,
+    )
+    assert cache_meta["total_images"] == 10
+    assert cache_meta["newly_written"] == 10
+
+    # Bit-for-bit tensor equivalence between raw on-the-fly preprocessing and cached 224x224 PNG!
+    assert sample_raw_bytes is not None
+    raw_rgb = np.asarray(Image.open(io.BytesIO(sample_raw_bytes)).convert("RGB"), dtype=np.uint8)
+    cached_rgb = np.asarray(Image.open(cache_dir / "train_g0.png").convert("RGB"), dtype=np.uint8)
+    t_raw = build_eval_transform(preprocessing_config=prep_cfg, skip_opencv_preprocessing=False)(raw_rgb)
+    t_cached = build_eval_transform(preprocessing_config=prep_cfg, skip_opencv_preprocessing=True)(cached_rgb)
+    assert torch.equal(t_raw, t_cached)
+
+    # Config drift guard must refuse reusing a cache built with different PreprocessingConfig.
+    with pytest.raises(ValueError, match="different PreprocessingConfig"):
+        build_preprocessed_cache(
+            source_path=zip_path,
+            manifest_dir=manifest_dir,
+            cache_dir=cache_dir,
+            preprocessing_config=PreprocessingConfig(target_size=256),
+            splits=("train", "val"),
+            verbose=False,
+        )
+
+    # Simulate user's exact Colab scenario:
+    # Epoch 1 runs uncached (produces best_checkpoint.pt & last_checkpoint.pt),
+    # then Epoch 2 resumes seamlessly from that exact last_checkpoint.pt using the 224x224 cache!
+    ckpt_dir = tmp_path / "ckpts"
+    model_cfg = ModelConfig(pretrained=False, image_size=224)
+    res1 = train_efficientnet(
+        source_path=zip_path,
+        manifest_dir=manifest_dir,
+        model_config=model_cfg,
+        training_config=TrainingConfig(seed=42, epochs=1, batch_size=5, num_workers=0, mixed_precision=False),
+        preprocessing_config=prep_cfg,
+        output_dir=ckpt_dir,
+        device="cpu",
+        verbose=True,
+    )
+    res2 = train_efficientnet(
+        source_path=zip_path,
+        manifest_dir=manifest_dir,
+        model_config=model_cfg,
+        training_config=TrainingConfig(seed=42, epochs=2, batch_size=5, num_workers=0, mixed_precision=False),
+        preprocessing_config=prep_cfg,
+        output_dir=ckpt_dir,
+        resume_from=res1["last_checkpoint"],
+        preprocessed_cache_dir=cache_dir,
+        device="cpu",
+        verbose=True,
+    )
+    captured = capsys.readouterr().out
+    assert "Epoch 01/01" in captured
+    assert "Resuming from" in captured
+    assert "Epoch 02/02" in captured
+    assert res2["epochs_completed"] == 2
+    assert Path(res2["best_checkpoint"]).is_file()
+    exp_meta = json.loads(Path(res2["experiment_metadata"]).read_text(encoding="utf-8"))
+    assert exp_meta["preprocessed_cache"]["reused_existing"] == 10
+

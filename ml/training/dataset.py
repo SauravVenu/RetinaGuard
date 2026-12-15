@@ -15,10 +15,16 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable
 
+import cv2
 import numpy as np
 import torch
 from PIL import Image, UnidentifiedImageError
 from torch.utils.data import DataLoader, Dataset
+
+
+def _dataloader_worker_init(_worker_id: int) -> None:
+    """Disable OpenCV internal threadpool inside forked DataLoader workers to avoid CPU thrashing."""
+    cv2.setNumThreads(0)
 
 from ml.preprocessing.aptos_audit import IMAGE_EXTENSIONS, VALID_GRADES, _DatasetReader
 from ml.preprocessing.colab_data import find_existing_aptos_source
@@ -332,6 +338,14 @@ def create_dataloaders(
             transform=eval_transform,
         )
 
+    worker_kwargs: dict[str, Any] = {}
+    if num_workers > 0:
+        worker_kwargs = {
+            "worker_init_fn": _dataloader_worker_init,
+            "persistent_workers": True,
+            "prefetch_factor": 2,
+        }
+
     loaders: dict[str, DataLoader] = {
         "train": DataLoader(
             datasets["train"],
@@ -341,6 +355,7 @@ def create_dataloaders(
             pin_memory=pin_memory,
             generator=generator,
             drop_last=False,
+            **worker_kwargs,
         ),
         "val": DataLoader(
             datasets["val"],
@@ -349,6 +364,7 @@ def create_dataloaders(
             num_workers=num_workers,
             pin_memory=pin_memory,
             drop_last=False,
+            **worker_kwargs,
         ),
     }
     if include_test:
@@ -359,5 +375,6 @@ def create_dataloaders(
             num_workers=num_workers,
             pin_memory=pin_memory,
             drop_last=False,
+            **worker_kwargs,
         )
     return loaders
