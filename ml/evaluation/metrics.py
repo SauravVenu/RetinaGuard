@@ -11,7 +11,8 @@ from typing import Any, Sequence
 
 import matplotlib
 
-matplotlib.use("Agg")
+if "inline" not in matplotlib.get_backend().lower():
+    matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 

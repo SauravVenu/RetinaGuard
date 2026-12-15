@@ -21,6 +21,7 @@ from PIL import Image, UnidentifiedImageError
 from torch.utils.data import DataLoader, Dataset
 
 from ml.preprocessing.aptos_audit import IMAGE_EXTENSIONS, VALID_GRADES, _DatasetReader
+from ml.preprocessing.colab_data import find_existing_aptos_source
 
 
 def load_manifest_rows(manifest_csv: str | Path) -> list[dict[str, Any]]:
@@ -175,6 +176,122 @@ def resolve_manifest_paths(manifest_dir: str | Path) -> dict[str, Path]:
     return result
 
 
+def validate_manifest_isolation(manifest_dir: str | Path) -> dict[str, Any]:
+    """Enforce Phase 1 split-integrity and anti-leakage safeguards across manifests.
+
+    Verifies that ``train``, ``val``, and ``test`` manifests:
+    - All exist and contain valid ICDR grades ``0..4`` (rejecting unlabelled ``test.csv``).
+    - Contain no duplicate ``id_code`` within any split.
+    - Share zero ``id_code`` values across splits.
+    - Share zero ``dup_group_id`` values across splits (when ``dup_group_id`` is present).
+    - Do not contain mismatched ``split`` column labels.
+
+    Raises:
+        FileNotFoundError: If any required split manifest is missing.
+        ValueError: If any split-integrity or duplicate-group leakage violation is found.
+    """
+    manifest_paths = resolve_manifest_paths(manifest_dir)
+    rows_by_split: dict[str, list[dict[str, Any]]] = {}
+    ids_by_split: dict[str, set[str]] = {}
+    groups_by_split: dict[str, set[str]] = {}
+
+    for split_name in ("train", "val", "test"):
+        rows = load_manifest_rows(manifest_paths[split_name])
+        seen_ids: set[str] = set()
+        groups: set[str] = set()
+        for row in rows:
+            img_id = row["id_code"]
+            if img_id in seen_ids:
+                raise ValueError(
+                    f"Duplicate id_code '{img_id}' inside {manifest_paths[split_name]}."
+                )
+            seen_ids.add(img_id)
+            declared_split = row.get("split", "")
+            if declared_split and declared_split != split_name:
+                raise ValueError(
+                    f"Split label mismatch in {manifest_paths[split_name]}: "
+                    f"id_code '{img_id}' has split='{declared_split}', expected '{split_name}'."
+                )
+            grp = row.get("dup_group_id", "")
+            if grp:
+                groups.add(grp)
+        rows_by_split[split_name] = rows
+        ids_by_split[split_name] = seen_ids
+        groups_by_split[split_name] = groups
+
+    for left, right in (("train", "val"), ("train", "test"), ("val", "test")):
+        id_overlap = ids_by_split[left] & ids_by_split[right]
+        if id_overlap:
+            raise ValueError(
+                f"Image ID leakage across splits ({left} vs {right}): "
+                f"{len(id_overlap)} shared id_code(s), e.g. {sorted(id_overlap)[:5]}."
+            )
+        group_overlap = groups_by_split[left] & groups_by_split[right]
+        if group_overlap:
+            raise ValueError(
+                f"Duplicate-group leakage across splits ({left} vs {right}): "
+                f"{len(group_overlap)} shared dup_group_id(s), e.g. {sorted(group_overlap)[:5]}."
+            )
+
+    return {
+        "manifest_dir": str(manifest_dir),
+        "manifest_paths": {k: str(v) for k, v in manifest_paths.items()},
+        "split_counts": {k: len(v) for k, v in rows_by_split.items()},
+        "unique_groups": {k: len(v) for k, v in groups_by_split.items()},
+        "total_rows": sum(len(v) for v in rows_by_split.values()),
+        "leakage_verified": True,
+    }
+
+
+def check_training_readiness(
+    manifest_dir: str | Path = "manifests/splits",
+    source_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Check whether verified real Phase 1 manifests and APTOS data are present locally.
+
+    Never downloads datasets or silently generates replacement splits.
+    """
+    base = Path(manifest_dir)
+    expected_manifests = (
+        "train_ids.csv",
+        "val_ids.csv",
+        "test_ids.csv",
+        "split_config_snapshot.yaml",
+        "dataset_metadata.json",
+    )
+    missing_manifests = [f for f in expected_manifests if not (base / f).is_file()]
+    blockers: list[str] = []
+
+    manifest_isolation: dict[str, Any] | None = None
+    if missing_manifests:
+        blockers.append(
+            f"Missing Phase 1 manifest files in {base}: {', '.join(missing_manifests)}"
+        )
+    else:
+        try:
+            manifest_isolation = validate_manifest_isolation(base)
+        except (FileNotFoundError, ValueError) as exc:
+            blockers.append(f"Phase 1 manifest validation failed: {exc}")
+
+    found_source = find_existing_aptos_source(explicit_path=source_path)
+    if found_source is None:
+        blockers.append("Real APTOS 2019 dataset archive or extracted directory not found locally.")
+
+    cuda_available = bool(torch.cuda.is_available())
+    if not cuda_available:
+        blockers.append("No CUDA GPU detected in current environment (Colab GPU recommended for real training).")
+
+    return {
+        "ready_for_real_training": len(blockers) == 0,
+        "manifest_dir": str(base),
+        "missing_manifests": missing_manifests,
+        "manifest_isolation": manifest_isolation,
+        "dataset_source_found": str(found_source) if found_source is not None else None,
+        "cuda_available": cuda_available,
+        "blockers": blockers,
+    }
+
+
 def create_dataloaders(
     *,
     manifest_dir: str | Path,
@@ -185,13 +302,18 @@ def create_dataloaders(
     num_workers: int = 2,
     pin_memory: bool = False,
     seed: int = 42,
+    include_test: bool = True,
+    verify_isolation: bool = True,
 ) -> dict[str, DataLoader]:
-    """Build reproducible train, val, and test DataLoaders from Phase 1 manifests."""
+    """Build reproducible train, val, (and optionally test) DataLoaders from Phase 1 manifests."""
+    if verify_isolation:
+        validate_manifest_isolation(manifest_dir)
+
     manifest_paths = resolve_manifest_paths(manifest_dir)
     generator = torch.Generator()
     generator.manual_seed(seed)
 
-    datasets = {
+    datasets: dict[str, FundusManifestDataset] = {
         "train": FundusManifestDataset(
             load_manifest_rows(manifest_paths["train"]),
             source_path=source_path,
@@ -202,14 +324,15 @@ def create_dataloaders(
             source_path=source_path,
             transform=eval_transform,
         ),
-        "test": FundusManifestDataset(
+    }
+    if include_test:
+        datasets["test"] = FundusManifestDataset(
             load_manifest_rows(manifest_paths["test"]),
             source_path=source_path,
             transform=eval_transform,
-        ),
-    }
+        )
 
-    return {
+    loaders: dict[str, DataLoader] = {
         "train": DataLoader(
             datasets["train"],
             batch_size=batch_size,
@@ -227,12 +350,14 @@ def create_dataloaders(
             pin_memory=pin_memory,
             drop_last=False,
         ),
-        "test": DataLoader(
+    }
+    if include_test:
+        loaders["test"] = DataLoader(
             datasets["test"],
             batch_size=batch_size,
             shuffle=False,
             num_workers=num_workers,
             pin_memory=pin_memory,
             drop_last=False,
-        ),
-    }
+        )
+    return loaders

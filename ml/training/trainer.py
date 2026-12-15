@@ -15,9 +15,11 @@ Design guarantees:
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 import platform
 import random
+import subprocess
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -31,7 +33,12 @@ import yaml
 from ml.evaluation.metrics import compute_classification_metrics, plot_confusion_matrix
 from ml.preprocessing.fundus import PreprocessingConfig, load_preprocessing_config
 from ml.preprocessing.isolation import compute_train_class_weights
-from ml.training.dataset import create_dataloaders, load_manifest_rows, resolve_manifest_paths
+from ml.training.dataset import (
+    create_dataloaders,
+    load_manifest_rows,
+    resolve_manifest_paths,
+    validate_manifest_isolation,
+)
 from ml.training.model import (
     ModelConfig,
     RetinaGuardEfficientNet,
@@ -118,8 +125,20 @@ def set_global_seed(seed: int) -> None:
 
 
 def collect_runtime_metadata(device: torch.device) -> dict[str, Any]:
-    """Record hardware, PyTorch, and platform details for reproducibility."""
+    """Record hardware, PyTorch, Git revision, and platform details for reproducibility."""
+    git_sha: str | None = None
+    try:
+        git_sha = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except Exception:
+        git_sha = None
+
     meta: dict[str, Any] = {
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "git_commit": git_sha,
         "python_version": platform.python_version(),
         "platform": platform.platform(),
         "torch_version": torch.__version__,
@@ -202,6 +221,9 @@ def train_efficientnet(
         normalization_std=model_config.normalization_std,
     )
 
+    # Enforce Phase 1 cross-split ID & duplicate-group isolation before loading any images.
+    isolation_summary = validate_manifest_isolation(manifest_dir)
+
     loaders = create_dataloaders(
         manifest_dir=manifest_dir,
         source_path=source_path,
@@ -211,12 +233,19 @@ def train_efficientnet(
         num_workers=training_config.num_workers,
         pin_memory=(resolved_device.type == "cuda"),
         seed=training_config.seed,
+        include_test=False,  # Internal test split must remain strictly untouched during training.
+        verify_isolation=False,  # Already verified above.
     )
 
     # Compute class weights strictly from the Phase 1 training manifest only.
     manifest_paths = resolve_manifest_paths(manifest_dir)
     train_rows = load_manifest_rows(manifest_paths["train"])
     for r in train_rows:
+        declared = r.get("split", "")
+        if declared and declared != "train":
+            raise ValueError(
+                f"Non-train row '{r['id_code']}' (split='{declared}') found in training manifest."
+            )
         r["split"] = "train"
 
     class_weights_dict: dict[int, float] | None = None
@@ -250,6 +279,7 @@ def train_efficientnet(
     best_epoch = 0
     best_val_metrics: dict[str, Any] = {}
     history: list[dict[str, Any]] = []
+    epochs_without_improvement = 0
 
     if resume_from is not None and Path(resume_from).is_file():
         ckpt = torch.load(resume_from, map_location=resolved_device, weights_only=False)
@@ -260,14 +290,18 @@ def train_efficientnet(
             scheduler.load_state_dict(ckpt["scheduler_state_dict"])
         start_epoch = int(ckpt.get("epoch", 0)) + 1
         prev_meta = ckpt.get("extra_metadata", {})
+        if use_amp and isinstance(prev_meta.get("scaler_state_dict"), dict):
+            scaler.load_state_dict(prev_meta["scaler_state_dict"])
         best_score = float(prev_meta.get("best_score", -1.0))
         best_epoch = int(prev_meta.get("best_epoch", 0))
+        best_val_metrics = dict(prev_meta.get("best_val_metrics", {}))
+        epochs_without_improvement = int(prev_meta.get("epochs_without_improvement", 0))
         history = list(prev_meta.get("history", []))
 
     best_ckpt_path = out_dir / "best_checkpoint.pt"
     last_ckpt_path = out_dir / "last_checkpoint.pt"
-    epochs_without_improvement = 0
     selection_key = training_config.selection_metric
+    early_stopped = False
     t_start = time.time()
 
     for epoch in range(start_epoch, training_config.epochs + 1):
@@ -310,7 +344,9 @@ def train_efficientnet(
             "val_accuracy": val_metrics["accuracy"],
             "val_balanced_accuracy": val_metrics["balanced_accuracy"],
             "val_macro_f1": val_metrics["macro_f1"],
+            "val_weighted_f1": val_metrics["weighted_f1"],
             "val_qwk": val_metrics["quadratic_weighted_kappa"],
+            "val_per_class": val_metrics["per_class"],
             "learning_rate": current_lr,
             "duration_sec": epoch_sec,
         }
@@ -340,6 +376,17 @@ def train_efficientnet(
             epochs_without_improvement += 1
 
         # Always save resumable last checkpoint in case Colab disconnects mid-run.
+        last_extra: dict[str, Any] = {
+            "selection_metric": selection_key,
+            "best_score": best_score,
+            "best_epoch": best_epoch,
+            "best_val_metrics": best_val_metrics,
+            "epochs_without_improvement": epochs_without_improvement,
+            "history": history,
+            "seed": training_config.seed,
+        }
+        if use_amp:
+            last_extra["scaler_state_dict"] = scaler.state_dict()
         save_model_checkpoint(
             model,
             last_ckpt_path,
@@ -347,16 +394,11 @@ def train_efficientnet(
             metrics=val_metrics,
             optimizer_state_dict=optimizer.state_dict(),
             scheduler_state_dict=scheduler.state_dict(),
-            extra_metadata={
-                "selection_metric": selection_key,
-                "best_score": best_score,
-                "best_epoch": best_epoch,
-                "history": history,
-                "seed": training_config.seed,
-            },
+            extra_metadata=last_extra,
         )
 
         if epochs_without_improvement >= training_config.early_stopping_patience:
+            early_stopped = True
             break
 
     total_duration_sec = round(time.time() - t_start, 2)
@@ -386,16 +428,43 @@ def train_efficientnet(
         )
 
     config_snapshot_path = out_dir / "training_config_snapshot.yaml"
+    config_snapshot_payload = {
+        "model": asdict(model_config),
+        "training": asdict(training_config),
+        "augmentation": asdict(augmentation_config or AugmentationConfig()),
+        "preprocessing": asdict(prep_cfg),
+    }
     config_snapshot_path.write_text(
-        yaml.safe_dump(
-            {
-                "model": asdict(model_config),
-                "training": asdict(training_config),
-                "augmentation": asdict(augmentation_config or AugmentationConfig()),
-                "preprocessing": asdict(prep_cfg),
-            },
-            sort_keys=False,
-        ),
+        yaml.safe_dump(config_snapshot_payload, sort_keys=False),
+        encoding="utf-8",
+    )
+
+    experiment_meta_path = out_dir / "experiment_metadata.json"
+    experiment_meta_payload = {
+        "seed": training_config.seed,
+        "mixed_precision_enabled": use_amp,
+        "early_stopped": early_stopped,
+        "epochs_requested": training_config.epochs,
+        "epochs_completed": len(history),
+        "best_epoch": best_epoch,
+        "selection_metric": selection_key,
+        "best_selection_score": round(best_score, 4),
+        "total_duration_sec": total_duration_sec,
+        "manifest_isolation": isolation_summary,
+        "train_class_weights": class_weights_dict,
+        "runtime": runtime_meta,
+        "config": config_snapshot_payload,
+        "artifacts": {
+            "best_checkpoint": str(best_ckpt_path),
+            "last_checkpoint": str(last_ckpt_path),
+            "training_history": str(history_path),
+            "validation_report": str(val_report_path),
+            "validation_confusion_matrix": str(cm_path),
+            "config_snapshot": str(config_snapshot_path),
+        },
+    }
+    experiment_meta_path.write_text(
+        json.dumps(experiment_meta_payload, indent=2),
         encoding="utf-8",
     )
 
@@ -406,12 +475,15 @@ def train_efficientnet(
         "validation_report": str(val_report_path),
         "validation_confusion_matrix": str(cm_path),
         "config_snapshot": str(config_snapshot_path),
+        "experiment_metadata": str(experiment_meta_path),
         "best_epoch": best_epoch,
         "best_score": round(best_score, 4),
         "selection_metric": selection_key,
+        "early_stopped": early_stopped,
         "epochs_completed": len(history),
         "total_duration_sec": total_duration_sec,
         "best_validation_metrics": best_val_metrics,
+        "manifest_isolation": isolation_summary,
         "runtime": runtime_meta,
     }
 

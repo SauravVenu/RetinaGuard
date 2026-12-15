@@ -1,8 +1,8 @@
 # RetinaGuard — Project Status
 
 **Last Updated:** 2026-12-15  
-**Active Branch:** `phase-1/verified-dedup-splits` (not merged to `main`; Phase 1 code & methodology closed)  
-**Overall Engineering Status:** Phase 1 Code & Methodology Complete (14 runtime deliverables outstanding); Phases 2–9 Codebase Scaffolded, Ready for Phase 2 Execution
+**Active Branch:** `phase-2/model-development` (branched from closed Phase 1 `phase-1/verified-dedup-splits`; not merged to `main`)  
+**Overall Engineering Status:** Phase 1 & Phase 2 Code, Safeguards, and Synthetic Tests Complete; Real Colab GPU Training Blocked on Verified Phase 1 Manifests + APTOS Archive + GPU Runtime
 
 ---
 
@@ -11,7 +11,7 @@
 | Phase | Code Implemented | Locally Tested (Synthetic / Integration) | Real Colab Dataset / GPU Validated |
 | --- | --- | --- | --- |
 | **1. Dataset Preparation & Validation** | **Code & Methodology Complete** (`aptos_audit.py`, `colab_data.py`, `fundus.py`, `quality.py`, `dedup.py`, `isolation.py`, `splits.py`, `phase1_closure.py`, Notebooks 01 & 02; Notebook 02 Cell 6 safeguard preserved at `DUPLICATE_GROUPING_VALIDATED = False`) | Yes (`32 passed` across 6 Phase 1 test suites + strict `phase1_closure --validate-only` guard) | **Closed (Code & Methodology); 14 Runtime Deliverables Outstanding** — Real APTOS audit outputs, 3 SHA-256-verified audit charts (`artifacts/audit/*.png`), two-stage dedup diagnostics (`133` multi-image groups / `274` images, max size `4`, `37` label conflicts), reconciled splits (`2,618 / 518 / 526` across `3,521` unique groups; duplicate-group-aware, not patient-level), train-only weights & RGB stats are logged in `docs/PHASE1_RECOVERED_EVIDENCE_REPORT.md`; **outstanding (not committed):** `audit_report.json`, 5 ID-only `manifests/splits/` files, 5 runtime `artifacts/splits/` files, and 3 visual-inspection PNGs |
-| **2. Model Development** | Yes (`ml/training/model.py`, `transforms.py`, `dataset.py`, `configs/model_training.yaml`) | Yes (`test_phase2_model.py`: 3/3 passed) | Ready for Colab GPU |
+| **2. Model Development** | **Code & Tests Complete** (`ml/training/{model,transforms,dataset,trainer}.py`, `ml/evaluation/{metrics,evaluator}.py`, `configs/model_training.yaml`, Notebook 03; enforces Phase 1 manifest isolation, no silent split generation, full experiment tracking, and AMP/early-stopping resume) | Yes (`test_phase2_model.py`: 8/8 passed; `test_phase3_to_6_pipeline.py`: 3/3 passed on synthetic fixtures) | **Pending Real Data & GPU** (`check_training_readiness()` reports missing `manifests/splits/`, no local APTOS archive, no local CUDA GPU) |
 | **3. Model Training & Optimisation** | Yes (`ml/training/trainer.py`, Notebook 03) | Yes (1-epoch train + checkpoint resume verified on synthetic ZIP) | **Pending** (run Notebook 03 on Colab GPU) |
 | **4. Evaluation & External Validation** | Yes (`ml/evaluation/metrics.py`, `evaluator.py`, `external.py`) | Yes (internal test + synthetic IDRiD + unavailable Messidor-2 verified) | **Pending** (real APTOS test + accessible IDRiD/Messidor-2 in Colab) |
 | **5. Explainable AI (Grad-CAM)** | Yes (`ml/explainability/gradcam.py`) | Yes (hook lifecycle, 224×224 overlay, 3-panel PNG verified) | **Pending** (real trained checkpoint visuals in Colab) |
@@ -25,7 +25,7 @@
 ## Verified Local Test & Build Evidence
 
 - Phase 1 tests (`tests/test_aptos_audit.py`, `test_colab_data.py`, `test_dedup_calibration.py`, `test_preprocessing_and_quality.py`, `test_splits_and_isolation.py`, `test_phase1_closure.py`): **32 passed**
-- Phase 2–6 PyTorch/training/evaluation/Grad-CAM/selection tests (`tests/test_phase2_model.py`, `tests/test_phase3_to_6_pipeline.py`): **6 passed**
+- Phase 2–6 PyTorch/model/training/evaluation/Grad-CAM/selection tests (`tests/test_phase2_model.py`, `tests/test_phase3_to_6_pipeline.py`): **11 passed** (strictly synthetic fixtures; separated from real GPU training)
 - Phase 7–8 FastAPI backend integration test (`tests/test_phase7_8_backend_integration.py`): **1 passed** (`/health`, valid PNG 5-class normalized probabilities + decodable 224×224 Grad-CAM PNG, blurry non-blocking warning, 400 rejection on text/corrupted/empty uploads)
 - Frontend build (`npm.cmd --prefix frontend run build`): **Passed** (Next.js `14.2.35`, zero TypeScript/lint/build errors, static route `/` `3.77 kB`)
 

@@ -18,7 +18,12 @@ from torch.utils.data import DataLoader
 
 from ml.evaluation.metrics import compute_classification_metrics, plot_confusion_matrix
 from ml.preprocessing.fundus import PreprocessingConfig, load_preprocessing_config
-from ml.training.dataset import FundusManifestDataset, load_manifest_rows, resolve_manifest_paths
+from ml.training.dataset import (
+    FundusManifestDataset,
+    load_manifest_rows,
+    resolve_manifest_paths,
+    validate_manifest_isolation,
+)
 from ml.training.model import DR_GRADE_NAMES, load_model_checkpoint
 from ml.training.transforms import build_eval_transform
 
@@ -122,6 +127,8 @@ def evaluate_internal_test(
         normalization_std=model.config.normalization_std,
     )
 
+    # Preserve Phase 1 split-isolation guarantees before scoring the held-out test split.
+    validate_manifest_isolation(manifest_dir)
     manifest_paths = resolve_manifest_paths(manifest_dir)
     test_rows = load_manifest_rows(manifest_paths["test"])
     test_ds = FundusManifestDataset(test_rows, source_path=source_path, transform=eval_tf)
