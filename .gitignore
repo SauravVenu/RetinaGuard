@@ -48,6 +48,22 @@ val_images/
 # =========================
 artifacts/*
 !artifacts/.gitkeep
+!artifacts/audit/
+artifacts/audit/*
+!artifacts/audit/audit_report.json
+!artifacts/audit/class_distribution.png
+!artifacts/audit/dimension_distribution.png
+!artifacts/audit/sample_grid.png
+!artifacts/splits/
+artifacts/splits/*
+!artifacts/splits/all_splits.csv
+!artifacts/splits/train.csv
+!artifacts/splits/val.csv
+!artifacts/splits/test.csv
+!artifacts/splits/split_summary.json
+!artifacts/splits/visual_largest_duplicate_groups.png
+!artifacts/splits/visual_label_conflict_groups.png
+!artifacts/splits/visual_preprocess_quality_preview.png
 checkpoints/
 models/
 weights/

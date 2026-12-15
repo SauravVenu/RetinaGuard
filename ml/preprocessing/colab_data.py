@@ -93,6 +93,29 @@ def find_existing_aptos_source(
     for candidate in search_list:
         if is_valid_aptos_source(candidate):
             return candidate
+
+    # Dynamic scan under /content (depth <= 2) when using default candidates so non-standard
+    # runtime locations are detected without assuming a single fixed path.
+    if candidate_paths is None:
+        colab_root = Path("/content")
+        skip_names = {"sample_data", "RetinaGuard", ".config"}
+        if colab_root.is_dir():
+            for child in sorted(colab_root.iterdir()):
+                if child.name in skip_names or child in search_list:
+                    continue
+                if child.is_file() and "aptos" in child.name.lower() and is_valid_aptos_source(child):
+                    return child
+                if child.is_dir():
+                    if is_valid_aptos_source(child):
+                        return child
+                    try:
+                        for grand in sorted(child.iterdir()):
+                            if grand.is_file() and "aptos" in grand.name.lower() and is_valid_aptos_source(grand):
+                                return grand
+                            if grand.is_dir() and is_valid_aptos_source(grand):
+                                return grand
+                    except PermissionError:
+                        continue
     return None
 
 
@@ -221,12 +244,23 @@ def download_aptos_from_kaggle(
     token = _read_kaggle_secret(secret_name=secret_name)
     env = build_kaggle_env(token)
 
-    # Ensure Kaggle CLI is installed (and modern enough for KAGGLE_API_TOKEN) when running live.
+    # Install Kaggle CLI only if missing (or upgrade only if KGAT_ token requires kaggle>=1.7).
     if runner is None:
-        subprocess.run(
-            [sys.executable, "-m", "pip", "install", "-q", "--upgrade", "kaggle"],
-            check=True,
-        )
+        needs_kaggle_install = shutil.which("kaggle") is None
+        if not needs_kaggle_install and token.startswith("KGAT_"):
+            try:
+                from importlib.metadata import version as _pkg_version
+
+                parts = tuple(int(p) for p in _pkg_version("kaggle").split(".")[:2])
+                if parts < (1, 7):
+                    needs_kaggle_install = True
+            except Exception:
+                needs_kaggle_install = True
+        if needs_kaggle_install:
+            subprocess.run(
+                [sys.executable, "-m", "pip", "install", "-q", "--upgrade", "kaggle"],
+                check=True,
+            )
 
     kaggle_bin = shutil.which("kaggle")
     if kaggle_bin is None:

@@ -1,0 +1,521 @@
+"""Phase 3: Reproducible EfficientNet-B0 training, checkpointing, and validation loop.
+
+Design guarantees:
+- Trains strictly on the Phase 1 ``train`` split and selects checkpoints strictly
+  on the ``val`` split (never touches the internal ``test`` split or external sets).
+- Handles APTOS class imbalance via train-only balanced inverse-frequency weights
+  in ``CrossEntropyLoss``.
+- Selects the best model using ``macro_f1`` (or ``balanced_accuracy`` / ``qwk``),
+  never accuracy alone.
+- Supports GPU mixed precision (AMP), cosine LR scheduling, gradient clipping,
+  early stopping, full history/metadata export, and seamless checkpoint resume
+  to recover cleanly from Colab runtime disconnects.
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import json
+import platform
+import random
+import subprocess
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+import torch.nn as nn
+import yaml
+
+from ml.evaluation.metrics import compute_classification_metrics, plot_confusion_matrix
+from ml.preprocessing.fundus import PreprocessingConfig, load_preprocessing_config
+from ml.preprocessing.isolation import compute_train_class_weights
+from ml.training.dataset import (
+    create_dataloaders,
+    load_manifest_rows,
+    resolve_manifest_paths,
+    validate_manifest_isolation,
+)
+from ml.training.model import (
+    ModelConfig,
+    RetinaGuardEfficientNet,
+    build_model,
+    load_model_config,
+    save_model_checkpoint,
+)
+from ml.training.transforms import (
+    AugmentationConfig,
+    build_eval_transform,
+    build_train_transform,
+)
+
+
+@dataclass(frozen=True)
+class TrainingConfig:
+    """Hyperparameters and runtime settings for Phase 3 training."""
+
+    seed: int = 42
+    epochs: int = 15
+    batch_size: int = 32
+    num_workers: int = 2
+    learning_rate: float = 3e-4
+    weight_decay: float = 1e-4
+    min_lr: float = 1e-6
+    mixed_precision: bool = True
+    use_class_weights: bool = True
+    early_stopping_patience: int = 4
+    selection_metric: str = "macro_f1"
+    grad_clip_norm: float = 1.0
+    checkpoint_dir: str = "artifacts/checkpoints/efficientnet_b0"
+
+
+def load_training_config(
+    config_path: str | Path = "configs/model_training.yaml",
+) -> tuple[ModelConfig, TrainingConfig, AugmentationConfig, PreprocessingConfig]:
+    """Load model, training, augmentation, and preprocessing configs together."""
+    path = Path(config_path)
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    model_cfg = load_model_config(path)
+
+    tr = data.get("training", {})
+    train_cfg = TrainingConfig(
+        seed=int(tr.get("seed", 42)),
+        epochs=int(tr.get("epochs", 15)),
+        batch_size=int(tr.get("batch_size", 32)),
+        num_workers=int(tr.get("num_workers", 2)),
+        learning_rate=float(tr.get("learning_rate", 3e-4)),
+        weight_decay=float(tr.get("weight_decay", 1e-4)),
+        min_lr=float(tr.get("min_lr", 1e-6)),
+        mixed_precision=bool(tr.get("mixed_precision", True)),
+        use_class_weights=bool(tr.get("use_class_weights", True)),
+        early_stopping_patience=int(tr.get("early_stopping_patience", 4)),
+        selection_metric=str(tr.get("selection_metric", "macro_f1")),
+        grad_clip_norm=float(tr.get("grad_clip_norm", 1.0)),
+        checkpoint_dir=str(tr.get("checkpoint_dir", "artifacts/checkpoints/efficientnet_b0")),
+    )
+
+    aug = data.get("augmentation", {})
+    aug_cfg = AugmentationConfig(
+        horizontal_flip_prob=float(aug.get("horizontal_flip_prob", 0.5)),
+        vertical_flip_prob=float(aug.get("vertical_flip_prob", 0.5)),
+        rotation_degrees=float(aug.get("rotation_degrees", 15.0)),
+        brightness_jitter=float(aug.get("brightness_jitter", 0.10)),
+        contrast_jitter=float(aug.get("contrast_jitter", 0.10)),
+    )
+
+    prep_path = data.get("preprocessing", {}).get("config_path", "configs/preprocessing.yaml")
+    prep_cfg = (
+        load_preprocessing_config(prep_path)
+        if Path(prep_path).is_file()
+        else PreprocessingConfig(target_size=model_cfg.image_size)
+    )
+    return model_cfg, train_cfg, aug_cfg, prep_cfg
+
+
+def set_global_seed(seed: int) -> None:
+    """Seed Python, NumPy, and PyTorch RNGs for reproducibility."""
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def collect_runtime_metadata(device: torch.device) -> dict[str, Any]:
+    """Record hardware, PyTorch, Git revision, and platform details for reproducibility."""
+    git_sha: str | None = None
+    try:
+        git_sha = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except Exception:
+        git_sha = None
+
+    meta: dict[str, Any] = {
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "git_commit": git_sha,
+        "python_version": platform.python_version(),
+        "platform": platform.platform(),
+        "torch_version": torch.__version__,
+        "device": str(device),
+        "cuda_available": torch.cuda.is_available(),
+    }
+    if device.type == "cuda" and torch.cuda.is_available():
+        meta["gpu_name"] = torch.cuda.get_device_name(0)
+        props = torch.cuda.get_device_properties(0)
+        meta["gpu_vram_gb"] = round(props.total_memory / (1024**3), 2)
+    return meta
+
+
+def _run_validation_epoch(
+    model: nn.Module,
+    val_loader: torch.utils.data.DataLoader,
+    criterion: nn.Module,
+    device: torch.device,
+) -> dict[str, Any]:
+    """Evaluate validation loss and full multi-class metrics."""
+    model.eval()
+    total_loss = 0.0
+    total_samples = 0
+    y_true: list[int] = []
+    y_pred: list[int] = []
+
+    with torch.no_grad():
+        for batch in val_loader:
+            images = batch["image"].to(device, non_blocking=True)
+            labels = batch["label"].to(device, non_blocking=True)
+            logits = model(images)
+            loss = criterion(logits, labels)
+
+            batch_n = int(labels.size(0))
+            total_loss += float(loss.item()) * batch_n
+            total_samples += batch_n
+            preds = torch.argmax(logits, dim=-1)
+            y_true.extend(labels.cpu().tolist())
+            y_pred.extend(preds.cpu().tolist())
+
+    metrics = compute_classification_metrics(y_true, y_pred, num_classes=5)
+    metrics["val_loss"] = round(total_loss / max(1, total_samples), 4)
+    return metrics
+
+
+def train_efficientnet(
+    *,
+    source_path: str | Path,
+    manifest_dir: str | Path,
+    model_config: ModelConfig,
+    training_config: TrainingConfig,
+    augmentation_config: AugmentationConfig | None = None,
+    preprocessing_config: PreprocessingConfig | None = None,
+    output_dir: str | Path | None = None,
+    resume_from: str | Path | None = None,
+    device: str | torch.device | None = None,
+) -> dict[str, Any]:
+    """Train EfficientNet-B0 on Phase 1 ``train`` split and checkpoint best on ``val``."""
+    set_global_seed(training_config.seed)
+    resolved_device = (
+        torch.device(device)
+        if device is not None
+        else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    )
+    use_amp = bool(training_config.mixed_precision and resolved_device.type == "cuda")
+
+    out_dir = Path(output_dir or training_config.checkpoint_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    prep_cfg = preprocessing_config or PreprocessingConfig(target_size=model_config.image_size)
+    train_tf = build_train_transform(
+        preprocessing_config=prep_cfg,
+        normalization_mean=model_config.normalization_mean,
+        normalization_std=model_config.normalization_std,
+        augmentation_config=augmentation_config,
+    )
+    eval_tf = build_eval_transform(
+        preprocessing_config=prep_cfg,
+        normalization_mean=model_config.normalization_mean,
+        normalization_std=model_config.normalization_std,
+    )
+
+    # Enforce Phase 1 cross-split ID & duplicate-group isolation before loading any images.
+    isolation_summary = validate_manifest_isolation(manifest_dir)
+
+    loaders = create_dataloaders(
+        manifest_dir=manifest_dir,
+        source_path=source_path,
+        train_transform=train_tf,
+        eval_transform=eval_tf,
+        batch_size=training_config.batch_size,
+        num_workers=training_config.num_workers,
+        pin_memory=(resolved_device.type == "cuda"),
+        seed=training_config.seed,
+        include_test=False,  # Internal test split must remain strictly untouched during training.
+        verify_isolation=False,  # Already verified above.
+    )
+
+    # Compute class weights strictly from the Phase 1 training manifest only.
+    manifest_paths = resolve_manifest_paths(manifest_dir)
+    train_rows = load_manifest_rows(manifest_paths["train"])
+    for r in train_rows:
+        declared = r.get("split", "")
+        if declared and declared != "train":
+            raise ValueError(
+                f"Non-train row '{r['id_code']}' (split='{declared}') found in training manifest."
+            )
+        r["split"] = "train"
+
+    class_weights_dict: dict[int, float] | None = None
+    weight_tensor: torch.Tensor | None = None
+    if training_config.use_class_weights:
+        class_weights_dict = compute_train_class_weights(
+            train_rows, num_classes=model_config.num_classes, strict_train_only=True
+        )
+        weight_tensor = torch.tensor(
+            [class_weights_dict[c] for c in range(model_config.num_classes)],
+            dtype=torch.float32,
+            device=resolved_device,
+        )
+
+    criterion = nn.CrossEntropyLoss(weight=weight_tensor)
+    model: RetinaGuardEfficientNet = build_model(model_config).to(resolved_device)
+    optimizer = torch.optim.AdamW(
+        model.parameters(),
+        lr=training_config.learning_rate,
+        weight_decay=training_config.weight_decay,
+    )
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer,
+        T_max=max(1, training_config.epochs),
+        eta_min=training_config.min_lr,
+    )
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+
+    start_epoch = 1
+    best_score = -1.0
+    best_epoch = 0
+    best_val_metrics: dict[str, Any] = {}
+    history: list[dict[str, Any]] = []
+    epochs_without_improvement = 0
+
+    if resume_from is not None and Path(resume_from).is_file():
+        ckpt = torch.load(resume_from, map_location=resolved_device, weights_only=False)
+        model.load_state_dict(ckpt["model_state_dict"])
+        if "optimizer_state_dict" in ckpt:
+            optimizer.load_state_dict(ckpt["optimizer_state_dict"])
+        if "scheduler_state_dict" in ckpt:
+            scheduler.load_state_dict(ckpt["scheduler_state_dict"])
+        start_epoch = int(ckpt.get("epoch", 0)) + 1
+        prev_meta = ckpt.get("extra_metadata", {})
+        if use_amp and isinstance(prev_meta.get("scaler_state_dict"), dict):
+            scaler.load_state_dict(prev_meta["scaler_state_dict"])
+        best_score = float(prev_meta.get("best_score", -1.0))
+        best_epoch = int(prev_meta.get("best_epoch", 0))
+        best_val_metrics = dict(prev_meta.get("best_val_metrics", {}))
+        epochs_without_improvement = int(prev_meta.get("epochs_without_improvement", 0))
+        history = list(prev_meta.get("history", []))
+
+    best_ckpt_path = out_dir / "best_checkpoint.pt"
+    last_ckpt_path = out_dir / "last_checkpoint.pt"
+    selection_key = training_config.selection_metric
+    early_stopped = False
+    t_start = time.time()
+
+    for epoch in range(start_epoch, training_config.epochs + 1):
+        epoch_t0 = time.time()
+        model.train()
+        running_loss = 0.0
+        seen = 0
+
+        for batch in loaders["train"]:
+            images = batch["image"].to(resolved_device, non_blocking=True)
+            labels = batch["label"].to(resolved_device, non_blocking=True)
+            optimizer.zero_grad(set_to_none=True)
+
+            with torch.amp.autocast("cuda", enabled=use_amp):
+                logits = model(images)
+                loss = criterion(logits, labels)
+
+            scaler.scale(loss).backward()
+            if training_config.grad_clip_norm > 0:
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), training_config.grad_clip_norm)
+            scaler.step(optimizer)
+            scaler.update()
+
+            batch_n = int(labels.size(0))
+            running_loss += float(loss.item()) * batch_n
+            seen += batch_n
+
+        scheduler.step()
+        train_loss = round(running_loss / max(1, seen), 4)
+        val_metrics = _run_validation_epoch(model, loaders["val"], criterion, resolved_device)
+        current_score = float(val_metrics.get(selection_key, val_metrics["macro_f1"]))
+        current_lr = float(optimizer.param_groups[0]["lr"])
+        epoch_sec = round(time.time() - epoch_t0, 2)
+
+        epoch_record = {
+            "epoch": epoch,
+            "train_loss": train_loss,
+            "val_loss": val_metrics["val_loss"],
+            "val_accuracy": val_metrics["accuracy"],
+            "val_balanced_accuracy": val_metrics["balanced_accuracy"],
+            "val_macro_f1": val_metrics["macro_f1"],
+            "val_weighted_f1": val_metrics["weighted_f1"],
+            "val_qwk": val_metrics["quadratic_weighted_kappa"],
+            "val_per_class": val_metrics["per_class"],
+            "learning_rate": current_lr,
+            "duration_sec": epoch_sec,
+        }
+        history.append(epoch_record)
+
+        improved = current_score > best_score
+        if improved:
+            best_score = current_score
+            best_epoch = epoch
+            best_val_metrics = val_metrics
+            epochs_without_improvement = 0
+            save_model_checkpoint(
+                model,
+                best_ckpt_path,
+                epoch=epoch,
+                metrics=val_metrics,
+                extra_metadata={
+                    "selection_metric": selection_key,
+                    "best_score": best_score,
+                    "seed": training_config.seed,
+                    "class_weights": class_weights_dict,
+                    "preprocessing_config": asdict(prep_cfg),
+                    "runtime": collect_runtime_metadata(resolved_device),
+                },
+            )
+        else:
+            epochs_without_improvement += 1
+
+        # Always save resumable last checkpoint in case Colab disconnects mid-run.
+        last_extra: dict[str, Any] = {
+            "selection_metric": selection_key,
+            "best_score": best_score,
+            "best_epoch": best_epoch,
+            "best_val_metrics": best_val_metrics,
+            "epochs_without_improvement": epochs_without_improvement,
+            "history": history,
+            "seed": training_config.seed,
+        }
+        if use_amp:
+            last_extra["scaler_state_dict"] = scaler.state_dict()
+        save_model_checkpoint(
+            model,
+            last_ckpt_path,
+            epoch=epoch,
+            metrics=val_metrics,
+            optimizer_state_dict=optimizer.state_dict(),
+            scheduler_state_dict=scheduler.state_dict(),
+            extra_metadata=last_extra,
+        )
+
+        if epochs_without_improvement >= training_config.early_stopping_patience:
+            early_stopped = True
+            break
+
+    total_duration_sec = round(time.time() - t_start, 2)
+    runtime_meta = collect_runtime_metadata(resolved_device)
+
+    history_path = out_dir / "training_history.json"
+    history_path.write_text(json.dumps(history, indent=2), encoding="utf-8")
+
+    val_report_path = out_dir / "validation_report.json"
+    val_report_payload = {
+        "best_epoch": best_epoch,
+        "selection_metric": selection_key,
+        "best_selection_score": round(best_score, 4),
+        "total_duration_sec": total_duration_sec,
+        "train_class_weights": class_weights_dict,
+        "runtime": runtime_meta,
+        "best_validation_metrics": best_val_metrics,
+    }
+    val_report_path.write_text(json.dumps(val_report_payload, indent=2), encoding="utf-8")
+
+    cm_path = out_dir / "validation_confusion_matrix.png"
+    if best_val_metrics.get("confusion_matrix"):
+        plot_confusion_matrix(
+            best_val_metrics["confusion_matrix"],
+            cm_path,
+            title=f"Validation Confusion Matrix (Best Epoch {best_epoch})",
+        )
+
+    config_snapshot_path = out_dir / "training_config_snapshot.yaml"
+    config_snapshot_payload = {
+        "model": asdict(model_config),
+        "training": asdict(training_config),
+        "augmentation": asdict(augmentation_config or AugmentationConfig()),
+        "preprocessing": asdict(prep_cfg),
+    }
+    config_snapshot_path.write_text(
+        yaml.safe_dump(config_snapshot_payload, sort_keys=False),
+        encoding="utf-8",
+    )
+
+    experiment_meta_path = out_dir / "experiment_metadata.json"
+    experiment_meta_payload = {
+        "seed": training_config.seed,
+        "mixed_precision_enabled": use_amp,
+        "early_stopped": early_stopped,
+        "epochs_requested": training_config.epochs,
+        "epochs_completed": len(history),
+        "best_epoch": best_epoch,
+        "selection_metric": selection_key,
+        "best_selection_score": round(best_score, 4),
+        "total_duration_sec": total_duration_sec,
+        "manifest_isolation": isolation_summary,
+        "train_class_weights": class_weights_dict,
+        "runtime": runtime_meta,
+        "config": config_snapshot_payload,
+        "artifacts": {
+            "best_checkpoint": str(best_ckpt_path),
+            "last_checkpoint": str(last_ckpt_path),
+            "training_history": str(history_path),
+            "validation_report": str(val_report_path),
+            "validation_confusion_matrix": str(cm_path),
+            "config_snapshot": str(config_snapshot_path),
+        },
+    }
+    experiment_meta_path.write_text(
+        json.dumps(experiment_meta_payload, indent=2),
+        encoding="utf-8",
+    )
+
+    return {
+        "best_checkpoint": str(best_ckpt_path),
+        "last_checkpoint": str(last_ckpt_path),
+        "training_history": str(history_path),
+        "validation_report": str(val_report_path),
+        "validation_confusion_matrix": str(cm_path),
+        "config_snapshot": str(config_snapshot_path),
+        "experiment_metadata": str(experiment_meta_path),
+        "best_epoch": best_epoch,
+        "best_score": round(best_score, 4),
+        "selection_metric": selection_key,
+        "early_stopped": early_stopped,
+        "epochs_completed": len(history),
+        "total_duration_sec": total_duration_sec,
+        "best_validation_metrics": best_val_metrics,
+        "manifest_isolation": isolation_summary,
+        "runtime": runtime_meta,
+    }
+
+
+def _build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Train RetinaGuard EfficientNet-B0 on Phase 1 splits.")
+    parser.add_argument("--source", required=True, help="APTOS .zip archive or extracted directory.")
+    parser.add_argument("--manifest-dir", required=True, help="Directory with train/val/test CSVs.")
+    parser.add_argument("--config", default="configs/model_training.yaml", help="Training YAML config.")
+    parser.add_argument("--output-dir", default=None, help="Optional checkpoint output directory.")
+    parser.add_argument("--resume-from", default=None, help="Optional last_checkpoint.pt to resume.")
+    parser.add_argument("--epochs", type=int, default=None, help="Optional epoch count override.")
+    return parser
+
+
+def main() -> None:
+    args = _build_arg_parser().parse_args()
+    model_cfg, train_cfg, aug_cfg, prep_cfg = load_training_config(args.config)
+    if args.epochs is not None:
+        train_cfg = TrainingConfig(**{**asdict(train_cfg), "epochs": args.epochs})
+    summary = train_efficientnet(
+        source_path=args.source,
+        manifest_dir=args.manifest_dir,
+        model_config=model_cfg,
+        training_config=train_cfg,
+        augmentation_config=aug_cfg,
+        preprocessing_config=prep_cfg,
+        output_dir=args.output_dir,
+        resume_from=args.resume_from,
+    )
+    print(json.dumps({k: v for k, v in summary.items() if k != "best_validation_metrics"}, indent=2))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,50 +1,38 @@
 # RetinaGuard — Project Status
 
-**Last Updated:** 2026-12-14  
-**Phase:** Phase 1 — Data Audit, Leakage-Resistant Splits & Shared Preprocessing Complete (Colab Run Pending)  
-**Model Training Started:** No
+**Last Updated:** 2026-12-15  
+**Active Branch:** `phase-2/model-development` (synced with completed Phase 1 `8e39be4`; not merged to `main`)  
+**Overall Engineering Status:** Phase 1 Complete (15/15 strict checks) & Phase 2 Code/Tests Complete; Ready for Phase 3 Real Colab GPU Training
 
 ---
 
-## Completed Work
+## Phase-by-Phase Status (Distinguishing Implemented vs Executed vs Real-Data Validated)
 
-- **Workspace, Architecture & GitHub Setup:**
-  - Repository layout (`backend/`, `frontend/`, `ml/`, `notebooks/`, `configs/`, `tests/`, `docs/`, `artifacts/`), `.gitignore`, `README.md`, `docs/PROJECT_ARCHITECTURE.md`, `docs/AGENT_HANDOFF.md`.
-  - Connected to `https://github.com/SauravVenu/RetinaGuard.git` on `main`.
-  - Local toolchain verified: Python `3.14.11` (`pip 26.3`), Git `2.56.1.windows.2`, Node.js `v26.15.0` (`npm.cmd 11.21.3`).
-- **APTOS 2019 Dataset Audit (`50b0105`):**
-  - Reusable audit module `ml/preprocessing/aptos_audit.py` + Colab notebook `notebooks/01_aptos_dataset_audit.ipynb` + synthetic tests `tests/test_aptos_audit.py`.
-- **Leakage-Resistant Split Generator & Split Isolation:**
-  - `configs/splits.yaml` — reproducible seed (`42`), `70/15/15` split ratios, 64-bit dHash grouping (`near_dup_hamming_threshold: 4`), gitignored output (`artifacts/splits`).
-  - `ml/preprocessing/isolation.py` — strict zero-leakage assertions across `train`/`val`/`test` (`id_code`, `dup_group_id`, `sha256`, exact `dhash`), external validation isolation checks (`assert_external_isolation` for IDRiD/Messidor-2), and strictly train-only balanced class weights (`compute_train_class_weights`) & RGB channel stats (`compute_train_channel_stats`).
-  - `ml/preprocessing/splits.py` — duplicate-group-aware stratified splitting strictly from labelled APTOS `train.csv` (reusing existing `.zip` or extracted directory without re-downloading), Union-Find grouping of exact SHA-256 + near-duplicate dHash pairs, reproducible `StratifiedGroupKFold` with deterministic NumPy group-stratified fallback, transparent reporting of class distributions and stratification limitations (explicitly noting APTOS lacks patient IDs), and manifest export (`all_splits.csv`, `train.csv`, `val.csv`, `test.csv`, `split_summary.json`).
-- **Shared OpenCV Fundus Preprocessing & Non-Blocking Quality Warnings:**
-  - `configs/preprocessing.yaml` — EfficientNet-B0 `224x224` target size, border crop & Ben Graham + CLAHE normalization parameters, and OpenCV image-quality thresholds.
-  - `ml/preprocessing/fundus.py` — deterministic border cropping (centered square padding preserving circular fundus geometry), resizing, and illumination/contrast normalization (`ben_graham_clahe`, `clahe`, `none`).
-  - `ml/preprocessing/quality.py` — non-blocking OpenCV quality heuristics (Laplacian blur inside fundus mask, mean brightness & dark/bright clipping ratios, circular fundus FOV coverage/circularity) returning JSON-serializable warnings with `allow_grading=True` always.
-- **Colab One-Click Dataset Recovery & Execution Workflow:**
-  - Created `ml/preprocessing/colab_data.py` — checks existing APTOS ZIP archive or extracted folder first (reusing it with zero re-download); if missing after a Colab runtime reset, recovers `aptos2019-blindness-detection.zip` into `/content/data/aptos2019` (outside Git) using Colab Secret `KAGGLE_API_TOKEN` (supporting raw `KGAT_...`, JSON `kaggle.json`, and `username:key` formats without ever printing or exposing secrets), with clear 401/403/missing-secret error messages, optional extraction only when requested, and missing-package auto-install (`ensure_packages_installed`).
-  - Updated `notebooks/01_aptos_dataset_audit.ipynb` and `notebooks/02_aptos_splits_and_preprocessing.ipynb` for single-click **Run all** execution with Google Drive optional and disabled by default (`MOUNT_GOOGLE_DRIVE = False`).
-  - Updated `README.md` and `docs/PROJECT_ARCHITECTURE.md` to document the Colab dataset recovery workflow.
-  - Local `pytest tests/ -v` verified **25 passed** across `test_aptos_audit.py`, `test_colab_data.py`, `test_preprocessing_and_quality.py`, and `test_splits_and_isolation.py` (synthetic datasets and mocked Kaggle CLI).
+| Phase | Code Implemented | Locally Tested (Synthetic / Integration) | Real Colab Dataset / GPU Validated |
+| --- | --- | --- | --- |
+| **1. Dataset Preparation & Validation** | **COMPLETE** (`aptos_audit.py`, `colab_data.py`, `fundus.py`, `quality.py`, `dedup.py`, `isolation.py`, `splits.py`, `phase1_closure.py`, Notebooks 01 & 02; Notebook 02 Cell 6 safeguard preserved at `DUPLICATE_GROUPING_VALIDATED = False`) | Yes (`32 passed` across 6 Phase 1 test suites + `15/15` strict `phase1_closure --validate-only` checks) | **COMPLETE** — All 14 recovered deliverables + 3 original SHA-256-verified audit charts (`artifacts/audit/*`, `manifests/splits/*`, `artifacts/splits/*`) independently validated (`3,662` rows -> `2,618 / 518 / 526` across `3,521` unique groups, `133` multi-image groups, `37` label conflicts, zero cross-split ID/group/SHA-256 leakage, duplicate-group-aware only since APTOS lacks patient IDs) |
+| **2. Model Development** | **COMPLETE** (`ml/training/{model,transforms,dataset,trainer}.py`, `ml/evaluation/{metrics,evaluator}.py`, `configs/model_training.yaml`, Notebook 03; enforces Phase 1 manifest isolation, no silent split generation, full experiment tracking, and AMP/early-stopping resume) | Yes (`test_phase2_model.py`: 8/8 passed; `test_phase3_to_6_pipeline.py`: 3/3 passed on synthetic fixtures) | **Ready for Colab GPU** (Phase 1 manifests verified & synced in `manifests/splits/`; real training awaits Colab APTOS archive + CUDA GPU) |
+| **3. Model Training & Optimisation** | Yes (`ml/training/trainer.py`, Notebook 03) | Yes (1-epoch train + checkpoint resume verified on synthetic ZIP) | **Pending** (run Notebook 03 on Colab GPU) |
+| **4. Evaluation & External Validation** | Yes (`ml/evaluation/metrics.py`, `evaluator.py`, `external.py`) | Yes (internal test + synthetic IDRiD + unavailable Messidor-2 verified) | **Pending** (real APTOS test + accessible IDRiD/Messidor-2 in Colab) |
+| **5. Explainable AI (Grad-CAM)** | Yes (`ml/explainability/gradcam.py`) | Yes (hook lifecycle, 224×224 overlay, 3-panel PNG verified) | **Pending** (real trained checkpoint visuals in Colab) |
+| **6. Final Model Selection** | Yes (`ml/evaluation/model_selection.py`, `ml/inference/predictor.py`) | Yes (selection metadata + freezing verified) | **Pending** (selection over real trained checkpoint) |
+| **7. Application Development** | Yes (`backend/main.py`, `backend/schemas.py`, `frontend/` Next.js TypeScript UI) | Yes (FastAPI `/health`, `/predict`, Grad-CAM, invalid rejections; Next.js `npm run build` passed) | Needs downloaded Colab `final_efficientnet_b0.pt` for real screening |
+| **8. Integration, Testing & Demo** | Yes (`tests/test_phase7_8_backend_integration.py`, `.env.example`, startup docs) | Yes (end-to-end backend + frontend production build verified) | Live demo ready locally once checkpoint placed in `artifacts/selected_model/` |
+| **9. Research & Documentation** | Yes (`docs/RESEARCH_AND_EVALUATION_REPORT.md`, `docs/DEDUP_THRESHOLD_CALIBRATION.md`, `README.md`, `PROJECT_STATUS.md`) | Verified consistent with actual code & observed results | Update metrics tables once Colab GPU runs finish |
 
 ---
 
-## Requires Execution in Google Colab
+## Verified Local Test & Build Evidence
 
-1. Open `notebooks/01_aptos_dataset_audit.ipynb` in Google Colab (with Notebook Access enabled for Colab Secret `KAGGLE_API_TOKEN`) and click **Run all** to download/reuse APTOS and inspect real audit counts, corruption status, resolutions, and duplicate/label-conflict groups.
-2. Open `notebooks/02_aptos_splits_and_preprocessing.ipynb` in the same Colab runtime and click **Run all** (reuses the downloaded archive automatically without re-downloading) to generate real `train.csv` / `val.csv` / `test.csv` / `split_summary.json`, train-only class weights, and train-only RGB channel stats.
-
----
-
-## Notes & Environment Observations
-
-- Local Windows Application Control blocked `scikit-learn`'s Cython `_isfinite` DLL on Python 3.14; `ml/preprocessing/splits.py` imports `StratifiedGroupKFold` lazily and falls back cleanly to our deterministic NumPy group-stratified allocator locally while using `StratifiedGroupKFold` automatically in Google Colab Linux.
-- PowerShell blocks `npm.ps1`; use `npm.cmd` for frontend commands.
-- Repository is public — keep `artifacts/`, `.venv/`, datasets, `.env`, and model weights strictly out of Git.
+- Phase 1 tests (`tests/test_aptos_audit.py`, `test_colab_data.py`, `test_dedup_calibration.py`, `test_preprocessing_and_quality.py`, `test_splits_and_isolation.py`, `test_phase1_closure.py`): **32 passed**
+- Phase 2–6 PyTorch/model/training/evaluation/Grad-CAM/selection tests (`tests/test_phase2_model.py`, `tests/test_phase3_to_6_pipeline.py`): **11 passed** (strictly synthetic fixtures; separated from real GPU training)
+- Phase 7–8 FastAPI backend integration test (`tests/test_phase7_8_backend_integration.py`): **1 passed** (`/health`, valid PNG 5-class normalized probabilities + decodable 224×224 Grad-CAM PNG, blurry non-blocking warning, 400 rejection on text/corrupted/empty uploads)
+- Frontend build (`npm.cmd --prefix frontend run build`): **Passed** (Next.js `14.2.35`, zero TypeScript/lint/build errors, static route `/` `3.77 kB`)
 
 ---
 
-## Next Implementation Task
+## Outstanding Deliverables & Next-Phase Prerequisites
 
-- Phase 2 (ML Training): Implement the modular PyTorch **EfficientNet-B0 five-class** training pipeline (`ml/training/`) with class-imbalance handling (train-only class weights / focal loss), YAML config, reproducible seeding, validation-only checkpoint selection, and a thin Colab training notebook (`notebooks/03_train_efficientnet_b0.ipynb`).
+1. **Phase 1 Status:** **COMPLETE** on `phase-1/verified-dedup-splits` (all 14 deliverables restored, independently verified with `15/15` strict validator checks and `32/32` passing tests; ready for PR review into `main`).
+2. **Phase 2–6 Colab GPU Execution:** Ready to begin Phase 2 verification and Colab GPU training (`notebooks/03_train_evaluate_gradcam.ipynb`) once APTOS manifests are attached in Colab; external datasets (`IDRiD` / `Messidor-2`) remain independent and optional (`"status": "unavailable"` if not attached).
+3. **Merge to `main`:** Do not merge `phase-1/verified-dedup-splits` into `main` until explicitly approved.

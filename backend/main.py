@@ -1,0 +1,147 @@
+"""Phase 7: RetinaGuard FastAPI backend service.
+
+Loads the frozen EfficientNet-B0 checkpoint once during application lifespan
+(never re-loading per request), validates uploaded retinal fundus images,
+executes consistent OpenCV preprocessing + non-blocking quality checks +
+5-class prediction + uncertainty flagging + Grad-CAM overlay generation, and
+returns a clean JSON payload with an educational research disclaimer.
+"""
+
+from __future__ import annotations
+
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Optional
+
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+
+from backend.schemas import HealthResponse, PredictionResponse
+from ml.inference.predictor import EDUCATIONAL_DISCLAIMER, RetinaGuardPredictor
+
+ALLOWED_CONTENT_TYPES = frozenset(
+    {"image/png", "image/jpeg", "image/jpg", "image/webp", "image/bmp", "image/tiff"}
+)
+MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB upload guard
+
+DEFAULT_CHECKPOINT_CANDIDATES = (
+    Path("artifacts/selected_model/final_efficientnet_b0.pt"),
+    Path("artifacts/checkpoints/efficientnet_b0/best_checkpoint.pt"),
+)
+
+
+def _resolve_checkpoint_path(explicit: Optional[str] = None) -> Optional[Path]:
+    raw = explicit or os.environ.get("RETINAGUARD_CHECKPOINT_PATH")
+    if raw:
+        return Path(raw)
+    for cand in DEFAULT_CHECKPOINT_CANDIDATES:
+        if cand.is_file():
+            return cand
+    return DEFAULT_CHECKPOINT_CANDIDATES[0]
+
+
+def create_app(
+    *,
+    checkpoint_path: Optional[str] = None,
+    allow_untrained_fallback: Optional[bool] = None,
+) -> FastAPI:
+    """Construct the RetinaGuard FastAPI app with singleton model lifecycle."""
+    fallback_flag = (
+        allow_untrained_fallback
+        if allow_untrained_fallback is not None
+        else os.environ.get("RETINAGUARD_ALLOW_DEMO_FALLBACK", "false").lower() == "true"
+    )
+    resolved_ckpt = _resolve_checkpoint_path(checkpoint_path)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        app.state.predictor = RetinaGuardPredictor(
+            checkpoint_path=resolved_ckpt,
+            preprocessing_config_path=os.environ.get(
+                "RETINAGUARD_PREPROCESSING_CONFIG", "configs/preprocessing.yaml"
+            ),
+            allow_untrained_fallback=fallback_flag,
+        )
+        yield
+
+    app = FastAPI(
+        title="RetinaGuard API",
+        description=(
+            "Explainable five-class Diabetic Retinopathy educational screening prototype. "
+            "Not a clinically validated diagnostic system."
+        ),
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+
+    cors_origins_raw = os.environ.get(
+        "RETINAGUARD_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+    )
+    cors_origins = [o.strip() for o in cors_origins_raw.split(",") if o.strip()]
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["*"],
+    )
+
+    @app.get("/health", response_model=HealthResponse)
+    def health_check() -> HealthResponse:
+        predictor: RetinaGuardPredictor = app.state.predictor
+        return HealthResponse(
+            status="ok",
+            model_architecture=predictor.model.config.architecture,
+            trained_checkpoint_loaded=predictor.model_loaded_from_checkpoint,
+            device=str(predictor.device),
+            checkpoint_path=(
+                str(predictor.checkpoint_path) if predictor.model_loaded_from_checkpoint else None
+            ),
+            disclaimer=EDUCATIONAL_DISCLAIMER,
+        )
+
+    @app.post("/predict", response_model=PredictionResponse)
+    async def predict_fundus(
+        file: UploadFile = File(...),
+        include_gradcam: bool = Query(default=True),
+        target_class: Optional[int] = Query(default=None, ge=0, le=4),
+    ) -> PredictionResponse:
+        if file.content_type and file.content_type.lower() not in ALLOWED_CONTENT_TYPES:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Unsupported file type '{file.content_type}'. "
+                    "Upload a PNG, JPEG, WebP, BMP, or TIFF retinal fundus image."
+                ),
+            )
+
+        payload = await file.read()
+        if not payload:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+        if len(payload) > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Uploaded file exceeds maximum allowed size ({MAX_UPLOAD_BYTES // (1024 * 1024)} MB).",
+            )
+
+        predictor: RetinaGuardPredictor = app.state.predictor
+        try:
+            result = predictor.predict_bytes(
+                payload,
+                include_gradcam=include_gradcam,
+                target_class=target_class,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500, detail=f"Inference failed unexpectedly: {exc}"
+            ) from exc
+
+        return PredictionResponse(**result)
+
+    return app
+
+
+app = create_app()
