@@ -18,7 +18,13 @@ from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Uploa
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 
-from backend.auth import get_current_doctor
+from backend.auth import (
+    get_app_env,
+    get_current_doctor,
+    is_cookie_secure,
+    parse_bool_env,
+    validate_runtime_security_config,
+)
 from backend.db import (
     create_db_engine,
     create_session_factory,
@@ -58,31 +64,55 @@ def create_app(
     database_url: Optional[str] = None,
     jwt_secret: Optional[str] = None,
     require_auth: Optional[bool] = None,
+    env: Optional[str] = None,
+    cookie_secure: Optional[bool] = None,
 ) -> FastAPI:
     """Construct the RetinaGuard FastAPI app with singleton model and database lifecycle."""
     fallback_flag = (
         allow_untrained_fallback
         if allow_untrained_fallback is not None
-        else os.environ.get("RETINAGUARD_ALLOW_DEMO_FALLBACK", "false").lower() == "true"
-    )
-    auth_required_for_predict = (
-        require_auth
-        if require_auth is not None
-        else os.environ.get("RETINAGUARD_REQUIRE_AUTH", "false").lower() == "true"
+        else parse_bool_env("RETINAGUARD_ALLOW_DEMO_FALLBACK", default=False)
     )
     resolved_ckpt = _resolve_checkpoint_path(checkpoint_path)
 
+    cors_origins_raw = os.environ.get(
+        "RETINAGUARD_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+    )
+    cors_origins = [o.strip() for o in cors_origins_raw.split(",") if o.strip()]
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        resolved_env = get_app_env(env)
+        resolved_require_auth = (
+            require_auth
+            if require_auth is not None
+            else parse_bool_env("RETINAGUARD_REQUIRE_AUTH", default=True)
+        )
+        resolved_cookie_secure = (
+            cookie_secure
+            if cookie_secure is not None
+            else is_cookie_secure(resolved_env)
+        )
+        validated_jwt_secret = validate_runtime_security_config(
+            env=resolved_env,
+            require_auth=resolved_require_auth,
+            jwt_secret=jwt_secret,
+            cookie_secure=resolved_cookie_secure,
+            cors_origins=cors_origins,
+        )
+
         db_engine = create_db_engine(database_url)
         init_db_schema(db_engine)
         session_factory = create_session_factory(db_engine)
         with session_factory() as init_session:
             ensure_default_hospital(init_session)
 
+        app.state.env = resolved_env
+        app.state.require_auth = resolved_require_auth
+        app.state.cookie_secure = resolved_cookie_secure
         app.state.db_engine = db_engine
         app.state.db_session_factory = session_factory
-        app.state.jwt_secret = jwt_secret
+        app.state.jwt_secret = validated_jwt_secret
         app.state.predictor = RetinaGuardPredictor(
             checkpoint_path=resolved_ckpt,
             preprocessing_config_path=os.environ.get(
@@ -105,10 +135,6 @@ def create_app(
         lifespan=lifespan,
     )
 
-    cors_origins_raw = os.environ.get(
-        "RETINAGUARD_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
-    )
-    cors_origins = [o.strip() for o in cors_origins_raw.split(",") if o.strip()]
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_origins,
@@ -141,7 +167,7 @@ def create_app(
         target_class: Optional[int] = Query(default=None, ge=0, le=4),
         db=Depends(get_db),
     ) -> PredictionResponse:
-        if auth_required_for_predict:
+        if getattr(request.app.state, "require_auth", True):
             get_current_doctor(request=request, db=db)
 
         if file.content_type and file.content_type.lower() not in ALLOWED_CONTENT_TYPES:
