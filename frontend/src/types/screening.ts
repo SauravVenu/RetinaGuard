@@ -57,3 +57,35 @@ export interface PredictionResponse {
   model_info: Record<string, unknown>;
   disclaimer: string;
 }
+
+export type AppSection = "home" | "dashboard" | "upload" | "results" | "report";
+
+export type DashboardTab = "overview" | "history" | "reports";
+
+export interface HospitalProfile {
+  hospitalName: string;
+  department: string;
+  doctorName: string;
+  hospitalIdOrEmail: string;
+}
+
+export interface PatientDetails {
+  patientName: string;
+  patientId: string;
+  age: string;
+  sex: string;
+  eye: "Right Eye (OD)" | "Left Eye (OS)" | "Both / Unspecified";
+}
+
+export interface ScreeningRecord {
+  referenceId: string;
+  timestampIso: string;
+  patient: PatientDetails;
+  fileName: string;
+  fileSizeBytes: number;
+  originalImageDataUrl: string;
+  result: PredictionResponse;
+  doctorNote: string;
+  clinicianReviewed: boolean;
+  clinicianReviewedAtIso: string | null;
+}
