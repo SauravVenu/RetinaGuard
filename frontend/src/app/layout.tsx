@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "RetinaGuard — Explainable DR Screening Prototype",
+  title: "RetinaGuard — Diabetic Retinopathy Clinical Decision-Support",
   description:
-    "Educational diabetic retinopathy five-class severity grading and Grad-CAM visual inspection prototype.",
+    "Hospital-oriented explainable five-class diabetic retinopathy severity grading, OpenCV quality screening, Grad-CAM visual attribution, and clinical PDF reporting.",
 };
 
 export default function RootLayout({
