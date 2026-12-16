@@ -70,7 +70,9 @@ export function ReportView() {
     clinicianReviewed,
   } = currentScreening;
 
-  const clinicalGuide = getClinicalInterpretation(result.predicted_grade);
+  const clinicalGuide = getClinicalInterpretation(result.predicted_grade, {
+    isUncertain: Boolean(result.uncertainty?.is_uncertain),
+  });
 
   const handleGeneratePdf = async () => {
     if (generatingLockRef.current) return;

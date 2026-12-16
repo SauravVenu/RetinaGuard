@@ -298,7 +298,9 @@ export async function buildClinicalPdfReport(
   y += imgBoxSize + 8;
 
   // Clinical Interpretation (grade-specific, 4 subsections)
-  const guide = getClinicalInterpretation(record.result.predicted_grade);
+  const guide = getClinicalInterpretation(record.result.predicted_grade, {
+    isUncertain: Boolean(record.result.uncertainty?.is_uncertain),
+  });
   y = ensureSpace(16, y);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(10.5);
