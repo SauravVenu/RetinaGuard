@@ -550,7 +550,7 @@ textarea {
 
 .rg-workspace-content {
   padding: 32px 36px 60px;
-  max-width: 1120px;
+  max-width: 1480px;
   width: 100%;
 }
 
@@ -866,7 +866,35 @@ textarea {
 /* ================================
    Upload, Results & Report
    ================================ */
-.rg-upload-grid,
+.rg-upload-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 28px;
+  align-items: stretch;
+}
+
+.rg-upload-grid > .rg-card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 520px;
+}
+
+.rg-upload-grid .rg-dropzone {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 280px;
+}
+
+.rg-upload-grid .rg-lightbox {
+  flex: 1;
+  aspect-ratio: auto;
+  min-height: 360px;
+}
+
 .rg-results-grid,
 .rg-report-layout {
   display: grid;
@@ -1475,12 +1503,31 @@ textarea {
    Responsive Breakpoints
    ================================ */
 @media (max-width: 1024px) {
-  .rg-upload-grid,
   .rg-results-grid,
   .rg-report-layout,
   .rg-patient-row-primary,
   .rg-patient-row-secondary {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 900px) {
+  .rg-upload-grid {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+
+  .rg-upload-grid > .rg-card {
+    min-height: 0;
+  }
+
+  .rg-upload-grid .rg-dropzone {
+    min-height: 220px;
+  }
+
+  .rg-upload-grid .rg-lightbox {
+    min-height: 280px;
+    aspect-ratio: 4 / 3;
   }
 }
 
