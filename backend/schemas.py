@@ -65,3 +65,54 @@ class PredictionResponse(BaseModel):
     explainability: ExplainabilitySchema
     model_info: dict[str, Any]
     disclaimer: str
+
+
+# Phase 9: Doctor authentication and hospital-admin approval schemas
+
+
+class DoctorRegisterRequest(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=200)
+    hospital_id: str = Field(..., min_length=3, max_length=128)
+    password: str = Field(..., min_length=8, max_length=128)
+    email: Optional[str] = Field(default=None, max_length=255)
+    hospital_code: Optional[str] = Field(default=None, max_length=64)
+
+
+class DoctorLoginRequest(BaseModel):
+    hospital_id: str = Field(..., min_length=2, max_length=128)
+    password: str = Field(..., min_length=1, max_length=128)
+    hospital_code: Optional[str] = Field(default=None, max_length=64)
+
+
+class DoctorProfileResponse(BaseModel):
+    id: str
+    full_name: str
+    hospital_login_id: str
+    email: Optional[str] = None
+    hospital_id: str
+    hospital_code: str
+    hospital_name: str
+    role: str
+    status: str
+    created_at: str
+
+
+class RegisterResponse(BaseModel):
+    message: str
+    doctor: DoctorProfileResponse
+
+
+class LoginResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    doctor: DoctorProfileResponse
+
+
+class LogoutResponse(BaseModel):
+    message: str
+
+
+class DoctorStatusActionResponse(BaseModel):
+    message: str
+    doctor: DoctorProfileResponse

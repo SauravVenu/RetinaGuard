@@ -14,10 +14,19 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 
+from backend.auth import get_current_doctor
+from backend.db import (
+    create_db_engine,
+    create_session_factory,
+    ensure_default_hospital,
+    get_db,
+    init_db_schema,
+)
+from backend.routes.auth import router as auth_router
 from backend.schemas import HealthResponse, PredictionResponse
 from ml.inference.predictor import EDUCATIONAL_DISCLAIMER, RetinaGuardPredictor
 
@@ -46,17 +55,34 @@ def create_app(
     *,
     checkpoint_path: Optional[str] = None,
     allow_untrained_fallback: Optional[bool] = None,
+    database_url: Optional[str] = None,
+    jwt_secret: Optional[str] = None,
+    require_auth: Optional[bool] = None,
 ) -> FastAPI:
-    """Construct the RetinaGuard FastAPI app with singleton model lifecycle."""
+    """Construct the RetinaGuard FastAPI app with singleton model and database lifecycle."""
     fallback_flag = (
         allow_untrained_fallback
         if allow_untrained_fallback is not None
         else os.environ.get("RETINAGUARD_ALLOW_DEMO_FALLBACK", "false").lower() == "true"
     )
+    auth_required_for_predict = (
+        require_auth
+        if require_auth is not None
+        else os.environ.get("RETINAGUARD_REQUIRE_AUTH", "false").lower() == "true"
+    )
     resolved_ckpt = _resolve_checkpoint_path(checkpoint_path)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        db_engine = create_db_engine(database_url)
+        init_db_schema(db_engine)
+        session_factory = create_session_factory(db_engine)
+        with session_factory() as init_session:
+            ensure_default_hospital(init_session)
+
+        app.state.db_engine = db_engine
+        app.state.db_session_factory = session_factory
+        app.state.jwt_secret = jwt_secret
         app.state.predictor = RetinaGuardPredictor(
             checkpoint_path=resolved_ckpt,
             preprocessing_config_path=os.environ.get(
@@ -64,7 +90,10 @@ def create_app(
             ),
             allow_untrained_fallback=fallback_flag,
         )
-        yield
+        try:
+            yield
+        finally:
+            db_engine.dispose()
 
     app = FastAPI(
         title="RetinaGuard API",
@@ -83,10 +112,12 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_origins,
-        allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["*"],
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
     )
+
+    app.include_router(auth_router)
 
     @app.get("/health", response_model=HealthResponse)
     def health_check() -> HealthResponse:
@@ -104,10 +135,15 @@ def create_app(
 
     @app.post("/predict", response_model=PredictionResponse)
     async def predict_fundus(
+        request: Request,
         file: UploadFile = File(...),
         include_gradcam: bool = Query(default=True),
         target_class: Optional[int] = Query(default=None, ge=0, le=4),
+        db=Depends(get_db),
     ) -> PredictionResponse:
+        if auth_required_for_predict:
+            get_current_doctor(request=request, db=db)
+
         if file.content_type and file.content_type.lower() not in ALLOWED_CONTENT_TYPES:
             raise HTTPException(
                 status_code=400,
