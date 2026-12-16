@@ -101,6 +101,10 @@ export async function submitFundusPrediction(
   try {
     response = await fetch(`${API_BASE_URL}/predict?${params.toString()}`, {
       method: "POST",
+      credentials: "include",
+      headers: {
+        "X-Requested-With": "RetinaGuard-Web",
+      },
       body: formData,
     });
   } catch {

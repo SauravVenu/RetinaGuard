@@ -17,7 +17,7 @@ const SLIDESHOW_IMAGES = [
 const SLIDE_INTERVAL_MS = 2500;
 
 export function HomeAuthView() {
-  const { setActiveSection, setDashboardTab, updateProfile } = useRetinaGuard();
+  const { completeLogin } = useRetinaGuard();
 
   const [slideIndex, setSlideIndex] = useState(0);
   const [mode, setMode] = useState<"login" | "signup">("login");
@@ -69,17 +69,12 @@ export function HomeAuthView() {
     setPassword("");
     setIsSubmitting(false);
 
-    if (!outcome.ok) {
+    if (!outcome.ok || !outcome.doctor) {
       setErrorMsg(outcome.error || "Sign in failed.");
       return;
     }
 
-    updateProfile({
-      hospitalIdOrEmail: outcome.hospitalId || hospitalId.trim(),
-      ...(outcome.doctorName ? { doctorName: outcome.doctorName } : {}),
-    });
-    setDashboardTab("overview");
-    setActiveSection("dashboard");
+    completeLogin(outcome.doctor);
   };
 
   const handleSignUp = async (e: React.FormEvent) => {
@@ -103,15 +98,14 @@ export function HomeAuthView() {
       return;
     }
 
-    updateProfile({
-      doctorName: outcome.doctorName || fullName.trim(),
-      hospitalIdOrEmail: outcome.hospitalId || signupHospitalId.trim(),
-    });
-    setHospitalId(outcome.hospitalId || signupHospitalId.trim());
+    setHospitalId(outcome.doctor?.hospital_login_id || signupHospitalId.trim());
     setFullName("");
     setSignupHospitalId("");
     setMode("login");
-    setStatusMsg("Registration complete. Sign in with your Hospital ID.");
+    setStatusMsg(
+      outcome.message ||
+        "Registration submitted. A hospital administrator must approve your account before you can sign in."
+    );
   };
 
   return (

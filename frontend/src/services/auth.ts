@@ -1,15 +1,31 @@
 /**
- * Hospital authentication service boundary.
+ * RetinaGuard FastAPI authentication client.
  *
- * When NEXT_PUBLIC_AUTH_API_URL is configured, login and registration requests
- * are forwarded to the hospital identity server. Until an external auth server
- * is provisioned, passwords are validated strictly in memory, never stored in
- * localStorage or source code, and cleared immediately after submission.
+ * All doctor authentication (login, registration, session restoration, and
+ * logout) is backed by the FastAPI `/auth/*` endpoints using HttpOnly
+ * SameSite=Lax session cookies with custom-header CSRF protection
+ * (`X-Requested-With: RetinaGuard-Web`). Passwords and JWTs are never stored
+ * in localStorage or sessionStorage.
  */
 
-const AUTH_API_URL = (process.env.NEXT_PUBLIC_AUTH_API_URL || "").replace(/\/+$/, "");
+import { API_BASE_URL } from "@/services/api";
 
 const HOSPITAL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._@-]{2,60}$/;
+const CSRF_HEADER_NAME = "X-Requested-With";
+const CSRF_HEADER_VALUE = "RetinaGuard-Web";
+
+export interface AuthenticatedDoctor {
+  id: string;
+  full_name: string;
+  hospital_login_id: string;
+  email: string | null;
+  hospital_id: string;
+  hospital_code: string;
+  hospital_name: string;
+  role: "doctor" | "hospital_admin";
+  status: "pending" | "active" | "disabled";
+  created_at: string;
+}
 
 export interface LoginPayload {
   hospitalId: string;
@@ -26,13 +42,26 @@ export interface RegisterPayload {
 export interface AuthOutcome {
   ok: boolean;
   error?: string;
-  authenticatedByServer?: boolean;
-  hospitalId?: string;
-  doctorName?: string;
+  message?: string;
+  doctor?: AuthenticatedDoctor;
 }
 
-export function isAuthBackendConfigured(): boolean {
-  return Boolean(AUTH_API_URL);
+async function extractErrorDetail(res: Response, fallback: string): Promise<string> {
+  try {
+    const body = await res.json();
+    if (typeof body?.detail === "string" && body.detail.trim()) {
+      return body.detail;
+    }
+    if (Array.isArray(body?.detail) && body.detail.length > 0) {
+      const firstMsg = body.detail[0]?.msg;
+      if (typeof firstMsg === "string" && firstMsg.trim()) {
+        return firstMsg;
+      }
+    }
+  } catch {
+    // Fall back to default message when response body is not JSON
+  }
+  return fallback;
 }
 
 export async function submitClinicalLogin(payload: LoginPayload): Promise<AuthOutcome> {
@@ -47,35 +76,40 @@ export async function submitClinicalLogin(payload: LoginPayload): Promise<AuthOu
     return { ok: false, error: "Password must be at least 8 characters." };
   }
 
-  if (AUTH_API_URL) {
-    try {
-      const res = await fetch(`${AUTH_API_URL}/auth/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ hospital_id: hospitalId, password: payload.password }),
-      });
-      if (!res.ok) {
-        return { ok: false, error: "Invalid Hospital ID or password." };
-      }
-      const data = await res.json();
-      return {
-        ok: true,
-        authenticatedByServer: true,
-        hospitalId,
-        doctorName: typeof data?.doctor_name === "string" ? data.doctor_name : undefined,
-      };
-    } catch {
-      return { ok: false, error: "Unable to reach the hospital authentication service." };
-    }
-  }
+  try {
+    const res = await fetch(`${API_BASE_URL}/auth/login`, {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        [CSRF_HEADER_NAME]: CSRF_HEADER_VALUE,
+      },
+      body: JSON.stringify({
+        hospital_id: hospitalId,
+        password: payload.password,
+      }),
+    });
 
-  // No remote auth server configured yet: allow local clinical workspace transition
-  // without storing passwords or claiming remote server verification.
-  return {
-    ok: true,
-    authenticatedByServer: false,
-    hospitalId,
-  };
+    if (!res.ok) {
+      const detail = await extractErrorDetail(res, "Invalid Hospital ID or password.");
+      return { ok: false, error: detail };
+    }
+
+    const data = await res.json();
+    if (!data?.doctor) {
+      return { ok: false, error: "Authentication service returned an unexpected response." };
+    }
+
+    return {
+      ok: true,
+      doctor: data.doctor as AuthenticatedDoctor,
+    };
+  } catch {
+    return {
+      ok: false,
+      error: "Unable to reach the hospital authentication service. Confirm the backend is running.",
+    };
+  }
 }
 
 export async function submitClinicalRegistration(
@@ -97,35 +131,73 @@ export async function submitClinicalRegistration(
     return { ok: false, error: "Passwords do not match." };
   }
 
-  if (AUTH_API_URL) {
-    try {
-      const res = await fetch(`${AUTH_API_URL}/auth/register`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          full_name: fullName,
-          hospital_id: hospitalId,
-          password: payload.password,
-        }),
-      });
-      if (!res.ok) {
-        return { ok: false, error: "Registration could not be completed." };
-      }
-      return {
-        ok: true,
-        authenticatedByServer: true,
-        hospitalId,
-        doctorName: fullName,
-      };
-    } catch {
-      return { ok: false, error: "Unable to reach the hospital authentication service." };
-    }
-  }
+  try {
+    const res = await fetch(`${API_BASE_URL}/auth/register`, {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        [CSRF_HEADER_NAME]: CSRF_HEADER_VALUE,
+      },
+      body: JSON.stringify({
+        full_name: fullName,
+        hospital_id: hospitalId,
+        password: payload.password,
+      }),
+    });
 
-  return {
-    ok: true,
-    authenticatedByServer: false,
-    hospitalId,
-    doctorName: fullName,
-  };
+    if (!res.ok) {
+      const detail = await extractErrorDetail(res, "Registration could not be completed.");
+      return { ok: false, error: detail };
+    }
+
+    const data = await res.json();
+    return {
+      ok: true,
+      message:
+        typeof data?.message === "string" && data.message.trim()
+          ? data.message
+          : "Registration submitted. A hospital administrator must approve your account before you can sign in.",
+      doctor: data?.doctor as AuthenticatedDoctor | undefined,
+    };
+  } catch {
+    return {
+      ok: false,
+      error: "Unable to reach the hospital authentication service. Confirm the backend is running.",
+    };
+  }
+}
+
+export async function fetchAuthenticatedProfile(): Promise<AuthenticatedDoctor | null> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/auth/me`, {
+      method: "GET",
+      credentials: "include",
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      return null;
+    }
+    const data = await res.json();
+    if (!data || typeof data.id !== "string") {
+      return null;
+    }
+    return data as AuthenticatedDoctor;
+  } catch {
+    return null;
+  }
+}
+
+export async function submitClinicalLogout(): Promise<void> {
+  try {
+    await fetch(`${API_BASE_URL}/auth/logout`, {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        [CSRF_HEADER_NAME]: CSRF_HEADER_VALUE,
+      },
+    });
+  } catch {
+    // Always allow local session state to clear even if backend is unreachable
+  }
 }

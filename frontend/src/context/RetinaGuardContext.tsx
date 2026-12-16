@@ -1,6 +1,11 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import {
+  fetchAuthenticatedProfile,
+  submitClinicalLogout,
+  type AuthenticatedDoctor,
+} from "@/services/auth";
 import type {
   AppSection,
   DashboardTab,
@@ -11,6 +16,10 @@ import type {
 } from "@/types/screening";
 
 interface RetinaGuardContextValue {
+  isAuthenticated: boolean;
+  authChecking: boolean;
+  authenticatedDoctor: AuthenticatedDoctor | null;
+  completeLogin: (doctor: AuthenticatedDoctor) => void;
   activeSection: AppSection;
   setActiveSection: (section: AppSection) => void;
   dashboardTab: DashboardTab;
@@ -31,7 +40,7 @@ interface RetinaGuardContextValue {
   }) => ScreeningRecord;
   updateCurrentDoctorNote: (note: string) => void;
   setCurrentClinicianReviewed: (reviewed: boolean) => void;
-  signOut: () => void;
+  signOut: () => Promise<void>;
 }
 
 const DEFAULT_PROFILE: HospitalProfile = {
@@ -61,12 +70,65 @@ function generateScreeningReference(): string {
 }
 
 export function RetinaGuardProvider({ children }: { children: React.ReactNode }) {
-  const [activeSection, setActiveSection] = useState<AppSection>("home");
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authenticatedDoctor, setAuthenticatedDoctor] = useState<AuthenticatedDoctor | null>(null);
+  const [activeSection, setActiveSectionState] = useState<AppSection>("home");
   const [dashboardTab, setDashboardTab] = useState<DashboardTab>("overview");
   const [profile, setProfile] = useState<HospitalProfile>(DEFAULT_PROFILE);
   const [draftPatient, setDraftPatient] = useState<PatientDetails>(EMPTY_PATIENT);
   const [sessionScreenings, setSessionScreenings] = useState<ScreeningRecord[]>([]);
   const [currentRefId, setCurrentRefId] = useState<string | null>(null);
+
+  const applyDoctorProfile = useCallback((doctor: AuthenticatedDoctor) => {
+    setAuthenticatedDoctor(doctor);
+    setIsAuthenticated(true);
+    setProfile((prev) => ({
+      ...prev,
+      hospitalName: doctor.hospital_name || prev.hospitalName,
+      doctorName: doctor.full_name,
+      hospitalIdOrEmail: doctor.hospital_login_id,
+    }));
+  }, []);
+
+  // Restore active HttpOnly cookie session on initial load if present
+  useEffect(() => {
+    let cancelled = false;
+    fetchAuthenticatedProfile().then((doctor) => {
+      if (cancelled) return;
+      if (doctor && doctor.status === "active") {
+        applyDoctorProfile(doctor);
+      } else {
+        setIsAuthenticated(false);
+        setAuthenticatedDoctor(null);
+        setActiveSectionState("home");
+      }
+      setAuthChecking(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [applyDoctorProfile]);
+
+  const setActiveSection = useCallback(
+    (section: AppSection) => {
+      if (section !== "home" && !isAuthenticated) {
+        setActiveSectionState("home");
+        return;
+      }
+      setActiveSectionState(section);
+    },
+    [isAuthenticated]
+  );
+
+  const completeLogin = useCallback(
+    (doctor: AuthenticatedDoctor) => {
+      applyDoctorProfile(doctor);
+      setDashboardTab("overview");
+      setActiveSectionState("dashboard");
+    },
+    [applyDoctorProfile]
+  );
 
   const updateProfile = useCallback((patch: Partial<HospitalProfile>) => {
     setProfile((prev) => ({ ...prev, ...patch }));
@@ -106,12 +168,15 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
     [draftPatient]
   );
 
-  const selectScreening = useCallback((referenceId: string, nextSection?: AppSection) => {
-    setCurrentRefId(referenceId);
-    if (nextSection) {
-      setActiveSection(nextSection);
-    }
-  }, []);
+  const selectScreening = useCallback(
+    (referenceId: string, nextSection?: AppSection) => {
+      setCurrentRefId(referenceId);
+      if (nextSection) {
+        setActiveSection(nextSection);
+      }
+    },
+    [setActiveSection]
+  );
 
   const updateCurrentDoctorNote = useCallback(
     (note: string) => {
@@ -141,9 +206,16 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
     [currentRefId]
   );
 
-  const signOut = useCallback(() => {
-    setActiveSection("home");
+  const signOut = useCallback(async () => {
+    await submitClinicalLogout();
+    setIsAuthenticated(false);
+    setAuthenticatedDoctor(null);
+    setProfile(DEFAULT_PROFILE);
+    setDraftPatient(EMPTY_PATIENT);
+    setSessionScreenings([]);
+    setCurrentRefId(null);
     setDashboardTab("overview");
+    setActiveSectionState("home");
   }, []);
 
   const currentScreening =
@@ -154,6 +226,10 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
   return (
     <RetinaGuardContext.Provider
       value={{
+        isAuthenticated,
+        authChecking,
+        authenticatedDoctor,
+        completeLogin,
         activeSection,
         setActiveSection,
         dashboardTab,

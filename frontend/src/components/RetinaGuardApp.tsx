@@ -10,9 +10,9 @@ import { WorkspaceShell } from "@/components/WorkspaceShell";
 import { RetinaGuardProvider, useRetinaGuard } from "@/context/RetinaGuardContext";
 
 function ActiveSectionRouter() {
-  const { activeSection } = useRetinaGuard();
+  const { activeSection, isAuthenticated } = useRetinaGuard();
 
-  if (activeSection === "home") {
+  if (!isAuthenticated || activeSection === "home") {
     return <HomeAuthView />;
   }
 
