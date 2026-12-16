@@ -10,6 +10,10 @@ import {
   ScanEye,
 } from "lucide-react";
 import { useRetinaGuard } from "@/context/RetinaGuardContext";
+import {
+  getClinicalInterpretation,
+  SHORT_CLINICAL_DISCLAIMER,
+} from "@/services/clinicalInterpretation";
 
 type InspectionTab = "side-by-side" | "original" | "preprocessed" | "gradcam";
 
@@ -50,6 +54,9 @@ export function ResultsView() {
   const hasGradcam = Boolean(result.explainability.gradcam_overlay_data_uri);
   const activeTab: InspectionTab =
     viewTab === "gradcam" && !hasGradcam ? "preprocessed" : viewTab;
+  const clinicalGuide = getClinicalInterpretation(result.predicted_grade, {
+    isUncertain: Boolean(result.uncertainty?.is_uncertain),
+  });
 
   return (
     <div className="rg-stack">
@@ -256,32 +263,35 @@ export function ResultsView() {
             </div>
           </section>
 
-          <section className="rg-card" aria-label="Image quality assessment">
-            <div className="rg-card-head">
-              <h3 className="rg-card-title">Image Quality</h3>
-              <span className="rg-quality-tag">
-                {result.quality.passed
-                  ? "Passed"
-                  : `${result.quality.warnings.length} Warning(s)`}
-              </span>
+          <section className="rg-card" aria-label="Clinical interpretation">
+            <h3 className="rg-card-title">Clinical Interpretation</h3>
+
+            <div className="rg-clinical-interp" style={{ marginTop: 14 }}>
+              <div className="rg-interp-block">
+                <h5>A. Predicted Clinical Classification</h5>
+                <p>
+                  <strong>{clinicalGuide.classificationTitle}.</strong>{" "}
+                  {clinicalGuide.predictedClassification}
+                </p>
+              </div>
+
+              <div className="rg-interp-block">
+                <h5>B. Medical Interpretation</h5>
+                <p>{clinicalGuide.medicalInterpretation}</p>
+              </div>
+
+              <div className="rg-interp-block">
+                <h5>C. Clinical Significance</h5>
+                <p>{clinicalGuide.clinicalSignificance}</p>
+              </div>
+
+              <div className="rg-interp-block">
+                <h5>D. Recommended Clinical Review</h5>
+                <p>{clinicalGuide.recommendedClinicalReview}</p>
+              </div>
             </div>
 
-            {result.quality.warnings.length > 0 ? (
-              <ul className="rg-warning-cards">
-                {result.quality.warnings.map((w) => (
-                  <li key={w.code}>
-                    <strong>{w.code}:</strong> {w.message}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="rg-muted-line">No image quality warnings detected.</p>
-            )}
-
-            <p className="rg-clinical-note-foot">
-              Clinical decision-support output only. Does not replace professional ophthalmic
-              judgement.
-            </p>
+            <p className="rg-clinical-note-foot">{SHORT_CLINICAL_DISCLAIMER}</p>
           </section>
         </div>
       </div>
