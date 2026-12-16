@@ -81,6 +81,46 @@ const CLINICAL_GUIDES: Record<number, ClinicalInterpretationGuide> = {
   },
 };
 
-export function getClinicalInterpretation(grade: number): ClinicalInterpretationGuide {
-  return CLINICAL_GUIDES[grade] ?? CLINICAL_GUIDES[0];
+export interface ClinicalInterpretationOptions {
+  isUncertain?: boolean;
+}
+
+const UNKNOWN_GRADE_GUIDE: ClinicalInterpretationGuide = {
+  grade: -1,
+  shortLabel: "Unclassified",
+  classificationTitle: "Unclassified Severity Grade",
+  predictedClassification:
+    "A valid five-class ICDR diabetic retinopathy grade could not be resolved for this screening. Rely directly on clinical ophthalmic examination.",
+  medicalInterpretation:
+    "Because a valid ICDR severity category is unavailable, no stage-specific retinal interpretation can be inferred automatically.",
+  clinicalSignificance:
+    "Uncategorised automated outputs should never be assumed to indicate absence of diabetic retinopathy.",
+  recommendedClinicalReview:
+    "Inspect the original retinal photograph directly and perform a standard dilated ophthalmic assessment in accordance with clinical protocol.",
+};
+
+const UNCERTAINTY_CLASSIFICATION_ADDENDUM =
+  " Note: The model flagged elevated prediction uncertainty for this image, so this classification should be interpreted with heightened caution and verified carefully against the original photograph.";
+
+const UNCERTAINTY_REVIEW_ADDENDUM =
+  " Because automated confidence is reduced, direct review of the original retinal photograph and consideration of repeat imaging or dilated clinical examination are especially important.";
+
+export function getClinicalInterpretation(
+  grade: number | null | undefined,
+  options: ClinicalInterpretationOptions = {}
+): ClinicalInterpretationGuide {
+  const base =
+    typeof grade === "number" && Number.isInteger(grade) && grade in CLINICAL_GUIDES
+      ? CLINICAL_GUIDES[grade]
+      : UNKNOWN_GRADE_GUIDE;
+
+  if (!options.isUncertain || base.grade < 0) {
+    return base;
+  }
+
+  return {
+    ...base,
+    predictedClassification: `${base.predictedClassification}${UNCERTAINTY_CLASSIFICATION_ADDENDUM}`,
+    recommendedClinicalReview: `${base.recommendedClinicalReview}${UNCERTAINTY_REVIEW_ADDENDUM}`,
+  };
 }
