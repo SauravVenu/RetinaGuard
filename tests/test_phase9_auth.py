@@ -21,7 +21,13 @@ from backend.auth import (
     CSRF_HEADER_NAME,
     create_access_token,
     hash_password,
+    parse_bool_env,
+    validate_runtime_security_config,
     verify_password,
+)
+from backend.bootstrap_admin import (
+    BootstrapAlreadyCompletedError,
+    bootstrap_first_hospital_admin,
 )
 from backend.db import create_db_engine, create_session_factory, init_db_schema
 from backend.main import create_app
@@ -39,7 +45,12 @@ def _make_png_bytes() -> bytes:
     return buf.getvalue()
 
 
-def _create_auth_test_app(tmp_path: Path, *, require_auth: bool = False):
+def _create_auth_test_app(
+    tmp_path: Path,
+    *,
+    require_auth: bool | None = None,
+    env: str = "test",
+):
     db_file = tmp_path / "phase9_test.db"
     db_url = f"sqlite:///{db_file.as_posix()}"
     app = create_app(
@@ -48,6 +59,7 @@ def _create_auth_test_app(tmp_path: Path, *, require_auth: bool = False):
         database_url=db_url,
         jwt_secret=TEST_JWT_SECRET,
         require_auth=require_auth,
+        env=env,
     )
     return app, db_url
 
@@ -445,3 +457,172 @@ def test_protected_predict_endpoint_enforces_authentication(tmp_path: Path) -> N
         body = authed.json()
         assert body["predicted_grade"] in {0, 1, 2, 3, 4}
         assert len(body["probabilities"]) == 5
+
+
+
+def test_production_security_defaults_fail_closed(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("RETINAGUARD_ENV", raising=False)
+    monkeypatch.delenv("RETINAGUARD_REQUIRE_AUTH", raising=False)
+    monkeypatch.delenv("RETINAGUARD_COOKIE_SECURE", raising=False)
+    monkeypatch.delenv("RETINAGUARD_JWT_SECRET", raising=False)
+
+    # 1. Missing JWT secret in production -> refuses to start
+    with pytest.raises(RuntimeError, match="RETINAGUARD_JWT_SECRET"):
+        validate_runtime_security_config(
+            env="production",
+            require_auth=True,
+            jwt_secret=None,
+            cookie_secure=True,
+            cors_origins=["https://clinic.example.org"],
+        )
+
+    # 2. Placeholder or short (<32 chars) JWT secret in production -> refuses to start
+    with pytest.raises(RuntimeError, match="RETINAGUARD_JWT_SECRET"):
+        validate_runtime_security_config(
+            env="production",
+            require_auth=True,
+            jwt_secret="replace-with-strong-random-secret",
+            cookie_secure=True,
+            cors_origins=["https://clinic.example.org"],
+        )
+    with pytest.raises(RuntimeError, match="RETINAGUARD_JWT_SECRET"):
+        validate_runtime_security_config(
+            env="production",
+            require_auth=True,
+            jwt_secret="too-short-secret",
+            cookie_secure=True,
+            cors_origins=["https://clinic.example.org"],
+        )
+
+    # 3. Disabling auth in production -> refuses to start
+    with pytest.raises(RuntimeError, match="RETINAGUARD_REQUIRE_AUTH"):
+        validate_runtime_security_config(
+            env="production",
+            require_auth=False,
+            jwt_secret=TEST_JWT_SECRET,
+            cookie_secure=True,
+            cors_origins=["https://clinic.example.org"],
+        )
+
+    # 4. Insecure cookie in production -> refuses to start
+    with pytest.raises(RuntimeError, match="RETINAGUARD_COOKIE_SECURE"):
+        validate_runtime_security_config(
+            env="production",
+            require_auth=True,
+            jwt_secret=TEST_JWT_SECRET,
+            cookie_secure=False,
+            cors_origins=["https://clinic.example.org"],
+        )
+
+    # 5. Wildcard CORS with credentials -> refuses to start
+    with pytest.raises(RuntimeError, match="Wildcard"):
+        validate_runtime_security_config(
+            env="production",
+            require_auth=True,
+            jwt_secret=TEST_JWT_SECRET,
+            cookie_secure=True,
+            cors_origins=["*"],
+        )
+
+    # 6. Invalid boolean env value -> fails safely instead of downgrading
+    monkeypatch.setenv("RETINAGUARD_REQUIRE_AUTH", "maybe")
+    with pytest.raises(RuntimeError, match="Invalid boolean"):
+        parse_bool_env("RETINAGUARD_REQUIRE_AUTH", default=True)
+    monkeypatch.delenv("RETINAGUARD_REQUIRE_AUTH", raising=False)
+
+    # 7. Default require_auth when unset is True (unauthenticated /predict -> 401)
+    #    and production app issues Secure + HttpOnly + SameSite=lax cookies
+    db_file = tmp_path / "prod_default.db"
+    db_url = f"sqlite:///{db_file.as_posix()}"
+    prod_app = create_app(
+        checkpoint_path=str(tmp_path / "nonexistent_checkpoint.pt"),
+        allow_untrained_fallback=True,
+        database_url=db_url,
+        jwt_secret=TEST_JWT_SECRET,
+        env="production",
+    )
+    with TestClient(prod_app) as client:
+        unauth = client.post(
+            "/predict",
+            files={"file": ("fundus.png", _make_png_bytes(), "image/png")},
+        )
+        assert unauth.status_code == 401
+
+        _seed_hospital_and_admin(
+            db_url,
+            hospital_code="RG-CLINIC",
+            hospital_name="RetinaGuard Clinical Center",
+            admin_login_id="PROD-ADMIN-1",
+            admin_password="ProdAdminPass#2026",
+        )
+        login = client.post(
+            "/auth/login",
+            json={"hospital_id": "PROD-ADMIN-1", "password": "ProdAdminPass#2026"},
+        )
+        assert login.status_code == 200
+        cookie_hdr = login.headers.get("set-cookie", "").lower()
+        assert "httponly" in cookie_hdr
+        assert "secure" in cookie_hdr
+        assert "samesite=lax" in cookie_hdr
+
+
+def test_one_time_hospital_admin_bootstrap_cli_and_replay_block(tmp_path: Path) -> None:
+    db_file = tmp_path / "bootstrap_test.db"
+    db_url = f"sqlite:///{db_file.as_posix()}"
+
+    # Short admin password (< 12 chars) rejected
+    with pytest.raises(ValueError, match="at least 12"):
+        bootstrap_first_hospital_admin(
+            hospital_code="HOSP-INIT",
+            hospital_name="Initial Clinical Hospital",
+            login_id="BOOT-ADMIN-1",
+            full_name="Dr. Initial Admin",
+            password="short",
+            database_url=db_url,
+        )
+
+    # First provisioning succeeds
+    hosp_id, admin_id = bootstrap_first_hospital_admin(
+        hospital_code="HOSP-INIT",
+        hospital_name="Initial Clinical Hospital",
+        login_id="BOOT-ADMIN-1",
+        full_name="Dr. Initial Admin",
+        password="BootstrapAdmin#2026!",
+        email="boot.admin@example.org",
+        database_url=db_url,
+    )
+    assert hosp_id and admin_id
+
+    # Re-running bootstrap for the same hospital MUST be refused
+    with pytest.raises(BootstrapAlreadyCompletedError):
+        bootstrap_first_hospital_admin(
+            hospital_code="HOSP-INIT",
+            hospital_name="Initial Clinical Hospital",
+            login_id="BOOT-ADMIN-2",
+            full_name="Dr. Second Admin",
+            password="AnotherStrongPass#2026!",
+            database_url=db_url,
+        )
+
+    # Bootstrapped admin can sign in and access admin endpoints
+    app = create_app(
+        checkpoint_path=str(tmp_path / "nonexistent_checkpoint.pt"),
+        allow_untrained_fallback=True,
+        database_url=db_url,
+        jwt_secret=TEST_JWT_SECRET,
+        env="test",
+    )
+    with TestClient(app) as client:
+        login = client.post(
+            "/auth/login",
+            json={
+                "hospital_id": "BOOT-ADMIN-1",
+                "password": "BootstrapAdmin#2026!",
+                "hospital_code": "HOSP-INIT",
+            },
+        )
+        assert login.status_code == 200
+        body = login.json()
+        assert body["doctor"]["role"] == "hospital_admin"
+        assert body["doctor"]["status"] == "active"
+        assert body["doctor"]["hospital_code"] == "HOSP-INIT"

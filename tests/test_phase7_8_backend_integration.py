@@ -36,7 +36,13 @@ def test_fastapi_end_to_end_health_prediction_gradcam_and_invalid_rejections(tmp
     model = build_model(ModelConfig(pretrained=False))
     save_model_checkpoint(model, ckpt_path, epoch=5, metrics={"macro_f1": 0.65})
 
-    app = create_app(checkpoint_path=str(ckpt_path), allow_untrained_fallback=False)
+    app = create_app(
+        checkpoint_path=str(ckpt_path),
+        allow_untrained_fallback=False,
+        database_url=f"sqlite:///{(tmp_path / 'phase7_test.db').as_posix()}",
+        env="test",
+        require_auth=False,
+    )
 
     with TestClient(app) as client:
         # 1. Health check
@@ -134,7 +140,13 @@ def test_predict_offloads_to_threadpool_preserves_singleton_and_handles_errors(
 
     monkeypatch.setattr(backend_main, "run_in_threadpool", _spy_run_in_threadpool)
 
-    app = create_app(checkpoint_path=str(ckpt_path), allow_untrained_fallback=False)
+    app = create_app(
+        checkpoint_path=str(ckpt_path),
+        allow_untrained_fallback=False,
+        database_url=f"sqlite:///{(tmp_path / 'phase7_test.db').as_posix()}",
+        env="test",
+        require_auth=False,
+    )
     valid_png = _make_fundus_png_bytes(blur=False)
 
     expected_frontend_keys = {
@@ -228,7 +240,13 @@ def test_concurrent_http_requests_preserve_gradcam_isolation_and_class_ordering(
     model = build_model(ModelConfig(pretrained=False))
     save_model_checkpoint(model, ckpt_path, epoch=4, metrics={"macro_f1": 0.64})
 
-    app = create_app(checkpoint_path=str(ckpt_path), allow_untrained_fallback=False)
+    app = create_app(
+        checkpoint_path=str(ckpt_path),
+        allow_untrained_fallback=False,
+        database_url=f"sqlite:///{(tmp_path / 'phase7_test.db').as_posix()}",
+        env="test",
+        require_auth=False,
+    )
     valid_png = _make_fundus_png_bytes(blur=False)
     blurry_png = _make_fundus_png_bytes(blur=True)
 
