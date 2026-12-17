@@ -15,11 +15,14 @@ from __future__ import annotations
 import base64
 import io
 import math
+import os
+import threading
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import torch
+import yaml
 from PIL import Image, UnidentifiedImageError
 
 from ml.explainability.gradcam import EfficientNetGradCAM, overlay_gradcam_on_image
@@ -38,6 +41,10 @@ from ml.training.model import (
 )
 from ml.training.transforms import build_eval_transform
 
+DEFAULT_MODEL_CONFIG_PATH = "configs/model_training.yaml"
+DEFAULT_LOW_CONFIDENCE_THRESHOLD = 0.60
+DEFAULT_HIGH_ENTROPY_THRESHOLD = 1.05
+
 EDUCATIONAL_DISCLAIMER = (
     "RetinaGuard is an educational and research screening prototype only. "
     "It is NOT a clinically validated diagnostic system and must not be used "
@@ -53,6 +60,103 @@ GRADE_INTERPRETATIONS: dict[int, str] = {
 }
 
 
+def _load_yaml_inference_thresholds(
+    model_config_path: str | Path,
+) -> dict[str, float]:
+    """Read inference uncertainty thresholds from ``configs/model_training.yaml``."""
+    path = Path(model_config_path)
+    if not path.is_file():
+        return {}
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    inf_sec = data.get("inference", {})
+    if not isinstance(inf_sec, dict):
+        return {}
+    out: dict[str, float] = {}
+    for key in ("low_confidence_threshold", "high_entropy_threshold"):
+        if inf_sec.get(key) is not None:
+            out[key] = float(inf_sec[key])
+    return out
+
+
+def _extract_checkpoint_inference_thresholds(
+    checkpoint_payload: dict[str, Any] | None,
+) -> dict[str, float]:
+    """Read optional inference thresholds stored inside checkpoint ``extra_metadata``."""
+    if not isinstance(checkpoint_payload, dict):
+        return {}
+    extra = checkpoint_payload.get("extra_metadata", {})
+    if not isinstance(extra, dict):
+        return {}
+    inf_sec = extra.get("inference", {})
+    out: dict[str, float] = {}
+    for key in ("low_confidence_threshold", "high_entropy_threshold"):
+        if isinstance(inf_sec, dict) and inf_sec.get(key) is not None:
+            out[key] = float(inf_sec[key])
+        elif extra.get(key) is not None:
+            out[key] = float(extra[key])
+    return out
+
+
+def _resolve_uncertainty_thresholds(
+    *,
+    low_confidence_threshold: float | None,
+    high_entropy_threshold: float | None,
+    model_config_path: str | Path,
+    checkpoint_payload: dict[str, Any] | None = None,
+) -> tuple[float, float]:
+    """Resolve uncertainty thresholds using explicit, documented precedence.
+
+    Precedence (highest to lowest):
+    1. Explicit constructor argument (``low_confidence_threshold`` / ``high_entropy_threshold``).
+    2. Environment variable override (``RETINAGUARD_LOW_CONFIDENCE_THRESHOLD`` /
+       ``RETINAGUARD_HIGH_ENTROPY_THRESHOLD``).
+    3. Checkpoint metadata (``extra_metadata.inference`` or ``extra_metadata``).
+    4. Model YAML configuration (``configs/model_training.yaml`` ``inference`` section).
+    5. Built-in defaults (``0.60`` / ``1.05``).
+    """
+    yaml_vals = _load_yaml_inference_thresholds(model_config_path)
+    ckpt_vals = _extract_checkpoint_inference_thresholds(checkpoint_payload)
+
+    def _pick(
+        explicit: float | None,
+        env_var: str,
+        key: str,
+        default: float,
+    ) -> float:
+        if explicit is not None:
+            return float(explicit)
+        env_raw = os.environ.get(env_var)
+        if env_raw is not None and env_raw.strip() != "":
+            return float(env_raw.strip())
+        if key in ckpt_vals:
+            return ckpt_vals[key]
+        if key in yaml_vals:
+            return yaml_vals[key]
+        return default
+
+    low_conf = _pick(
+        low_confidence_threshold,
+        "RETINAGUARD_LOW_CONFIDENCE_THRESHOLD",
+        "low_confidence_threshold",
+        DEFAULT_LOW_CONFIDENCE_THRESHOLD,
+    )
+    high_ent = _pick(
+        high_entropy_threshold,
+        "RETINAGUARD_HIGH_ENTROPY_THRESHOLD",
+        "high_entropy_threshold",
+        DEFAULT_HIGH_ENTROPY_THRESHOLD,
+    )
+    if not (math.isfinite(low_conf) and 0.0 < low_conf <= 1.0):
+        raise ValueError(
+            f"low_confidence_threshold must be finite and in (0, 1], got {low_conf}."
+        )
+    if not (math.isfinite(high_ent) and high_ent > 0.0):
+        raise ValueError(
+            f"high_entropy_threshold must be finite and > 0, got {high_ent}."
+        )
+    return low_conf, high_ent
+
+
 def _rgb_to_png_data_uri(image_rgb: np.ndarray) -> str:
     buf = io.BytesIO()
     Image.fromarray(image_rgb, mode="RGB").save(buf, format="PNG")
@@ -61,15 +165,16 @@ def _rgb_to_png_data_uri(image_rgb: np.ndarray) -> str:
 
 
 class RetinaGuardPredictor:
-    """Singleton-friendly inference wrapper for FastAPI and CLI screening."""
+    """Singleton-friendly, thread-safe inference wrapper for FastAPI and CLI screening."""
 
     def __init__(
         self,
         *,
         checkpoint_path: str | Path | None = None,
         preprocessing_config_path: str | Path = "configs/preprocessing.yaml",
-        low_confidence_threshold: float = 0.60,
-        high_entropy_threshold: float = 1.05,
+        model_config_path: str | Path = DEFAULT_MODEL_CONFIG_PATH,
+        low_confidence_threshold: float | None = None,
+        high_entropy_threshold: float | None = None,
         device: str | torch.device | None = None,
         allow_untrained_fallback: bool = False,
     ) -> None:
@@ -78,16 +183,17 @@ class RetinaGuardPredictor:
             if device is not None
             else torch.device("cuda" if torch.cuda.is_available() else "cpu")
         )
-        self.low_confidence_threshold = float(low_confidence_threshold)
-        self.high_entropy_threshold = float(high_entropy_threshold)
         self.checkpoint_path = Path(checkpoint_path) if checkpoint_path else None
         self.model_loaded_from_checkpoint = False
         self.checkpoint_metadata: dict[str, Any] = {}
+        self._inference_lock = threading.Lock()
+        checkpoint_payload: dict[str, Any] | None = None
 
         if self.checkpoint_path is not None and self.checkpoint_path.is_file():
             self.model, payload = load_model_checkpoint(
                 self.checkpoint_path, map_location=self.device
             )
+            checkpoint_payload = payload
             self.model_loaded_from_checkpoint = True
             self.checkpoint_metadata = {
                 "checkpoint_path": str(self.checkpoint_path),
@@ -120,6 +226,16 @@ class RetinaGuardPredictor:
                 "or set RETINAGUARD_CHECKPOINT_PATH."
             )
 
+        (
+            self.low_confidence_threshold,
+            self.high_entropy_threshold,
+        ) = _resolve_uncertainty_thresholds(
+            low_confidence_threshold=low_confidence_threshold,
+            high_entropy_threshold=high_entropy_threshold,
+            model_config_path=model_config_path,
+            checkpoint_payload=checkpoint_payload,
+        )
+
         self.quality_thresholds: QualityThresholds = (
             load_quality_thresholds(preprocessing_config_path)
             if Path(preprocessing_config_path).is_file()
@@ -129,6 +245,14 @@ class RetinaGuardPredictor:
             preprocessing_config=self.prep_cfg,
             normalization_mean=self.model.config.normalization_mean,
             normalization_std=self.model.config.normalization_std,
+        )
+        # Tensor-only transform reusing the exact same normalization stats after a
+        # single OpenCV preprocessing pass so preprocess_fundus_image() never runs twice.
+        self._tensor_transform = build_eval_transform(
+            preprocessing_config=self.prep_cfg,
+            normalization_mean=self.model.config.normalization_mean,
+            normalization_std=self.model.config.normalization_std,
+            skip_opencv_preprocessing=True,
         )
 
     def decode_image_bytes(self, image_bytes: bytes) -> np.ndarray:
@@ -155,23 +279,39 @@ class RetinaGuardPredictor:
             thresholds=self.quality_thresholds,
             border_threshold=self.prep_cfg.border_threshold,
         )
+        # Execute deterministic OpenCV preprocessing exactly once, then convert
+        # the already-preprocessed 224x224 RGB image directly to a normalized tensor.
         preprocessed_rgb = self.eval_transform.preprocess_rgb(image_rgb)
-        tensor = self.eval_transform(image_rgb).unsqueeze(0).to(self.device)
+        tensor = self._tensor_transform(preprocessed_rgb).unsqueeze(0).to(self.device)
 
         gradcam_data_uri: str | None = None
-        if include_gradcam:
-            with EfficientNetGradCAM(self.model) as cam_engine:
-                heatmap_01, cam_class, probs_np = cam_engine.generate(
-                    tensor,
-                    target_class=target_class,
-                    output_size=(preprocessed_rgb.shape[0], preprocessed_rgb.shape[1]),
-                )
+        heatmap_01: np.ndarray | None = None
+
+        # Serialize shared model forward/backward and Grad-CAM hook registration so
+        # concurrent requests cannot interfere with hooks or gradients. Context managers
+        # guarantee both hooks and the lock are always released on exceptions.
+        with self._inference_lock:
+            if include_gradcam:
+                with EfficientNetGradCAM(self.model) as cam_engine:
+                    heatmap_01, cam_class, probs_np = cam_engine.generate(
+                        tensor,
+                        target_class=target_class,
+                        output_size=(preprocessed_rgb.shape[0], preprocessed_rgb.shape[1]),
+                    )
+            else:
+                with torch.no_grad():
+                    probs_np = (
+                        self.model.predict_proba(tensor)[0]
+                        .detach()
+                        .cpu()
+                        .numpy()
+                        .astype(np.float64)
+                    )
+                cam_class = int(np.argmax(probs_np))
+
+        if include_gradcam and heatmap_01 is not None:
             overlay_rgb = overlay_gradcam_on_image(preprocessed_rgb, heatmap_01, alpha=0.42)
             gradcam_data_uri = _rgb_to_png_data_uri(overlay_rgb)
-        else:
-            with torch.no_grad():
-                probs_np = self.model.predict_proba(tensor)[0].detach().cpu().numpy().astype(np.float64)
-            cam_class = int(np.argmax(probs_np))
 
         # Ensure finite, strictly normalized probabilities.
         if not np.all(np.isfinite(probs_np)):

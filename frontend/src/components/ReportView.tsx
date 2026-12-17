@@ -1,0 +1,339 @@
+"use client";
+
+import React, { useRef, useState } from "react";
+import {
+  AlertCircle,
+  ArrowLeft,
+  CheckCircle2,
+  FileText,
+  Loader2,
+  ScanEye,
+} from "lucide-react";
+import { useRetinaGuard } from "@/context/RetinaGuardContext";
+import { uploadScreeningReportPdf } from "@/services/api";
+import {
+  getClinicalInterpretation,
+  SHORT_CLINICAL_DISCLAIMER,
+} from "@/services/clinicalInterpretation";
+import { generateAndDownloadClinicalPdf } from "@/services/pdfReport";
+
+function formatDateLong(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString("en-US", {
+    year: "numeric",
+    month: "long",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export function ReportView() {
+  const {
+    currentScreening,
+    profile,
+    setActiveSection,
+    updateCurrentDoctorNote,
+    setCurrentClinicianReviewed,
+    screeningSaveError,
+  } = useRetinaGuard();
+
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [pdfSuccessMsg, setPdfSuccessMsg] = useState<string | null>(null);
+  const generatingLockRef = useRef(false);
+
+  if (!currentScreening) {
+    return (
+      <section className="rg-card">
+        <div className="rg-empty-state">
+          <p className="rg-empty-text">No screening available for report generation.</p>
+          <button
+            type="button"
+            className="rg-btn rg-btn-primary"
+            onClick={() => setActiveSection("upload")}
+          >
+            <ScanEye size={15} aria-hidden="true" />
+            <span>New Screening</span>
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  const {
+    referenceId,
+    timestampIso,
+    patient,
+    originalImageDataUrl,
+    result,
+    doctorNote,
+    clinicianReviewed,
+  } = currentScreening;
+
+  const clinicalGuide = getClinicalInterpretation(result.predicted_grade, {
+    isUncertain: Boolean(result.uncertainty?.is_uncertain),
+  });
+
+  const handleGeneratePdf = async () => {
+    if (generatingLockRef.current) return;
+    generatingLockRef.current = true;
+    setIsGenerating(true);
+    setPdfError(null);
+    setPdfSuccessMsg(null);
+
+    try {
+      const pdfResult = await generateAndDownloadClinicalPdf(currentScreening, profile);
+      let archiveNote = "";
+      if (currentScreening.screeningRecordId) {
+        try {
+          await uploadScreeningReportPdf(
+            currentScreening.screeningRecordId,
+            pdfResult.blob,
+            pdfResult.filename
+          );
+          archiveNote = " Archived to private hospital storage.";
+        } catch (archiveErr) {
+          setPdfError(
+            archiveErr instanceof Error
+              ? `PDF downloaded locally, but private archive upload failed: ${archiveErr.message}`
+              : "PDF downloaded locally, but private archive upload failed."
+          );
+        }
+      }
+      setPdfSuccessMsg(
+        `PDF downloaded: ${pdfResult.filename} (${(pdfResult.sizeBytes / 1024).toFixed(1)} KB).${archiveNote}`
+      );
+    } catch (err) {
+      setPdfError(
+        err instanceof Error
+          ? `PDF generation failed: ${err.message}`
+          : "PDF generation failed. Please try again."
+      );
+    } finally {
+      generatingLockRef.current = false;
+      setIsGenerating(false);
+    }
+  };
+
+  return (
+    <div className="rg-stack">
+      <div className="rg-section-toolbar">
+        <button
+          type="button"
+          className="rg-btn rg-btn-secondary"
+          onClick={() => setActiveSection("results")}
+        >
+          <ArrowLeft size={16} aria-hidden="true" />
+          <span>Back to Results</span>
+        </button>
+
+        <div className="rg-results-actions">
+          <button
+            type="button"
+            className="rg-btn rg-btn-primary"
+            disabled={isGenerating}
+            aria-busy={isGenerating}
+            onClick={() => void handleGeneratePdf()}
+          >
+            {isGenerating ? (
+              <>
+                <Loader2 size={15} className="rg-spin" aria-hidden="true" />
+                <span>Generating PDF...</span>
+              </>
+            ) : (
+              <>
+                <FileText size={15} aria-hidden="true" />
+                <span>Generate PDF</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {pdfError && (
+        <div className="rg-inline-alert is-error" role="alert">
+          <AlertCircle size={16} aria-hidden="true" />
+          <span>{pdfError}</span>
+        </div>
+      )}
+
+      {pdfSuccessMsg && (
+        <div className="rg-inline-alert is-info" role="status">
+          <CheckCircle2 size={16} aria-hidden="true" />
+          <span>{pdfSuccessMsg}</span>
+        </div>
+      )}
+
+      <div className="rg-report-layout">
+        <section className="rg-card" aria-label="Clinician assessment">
+          <h2 className="rg-card-title">Clinician Assessment</h2>
+
+          <div className="rg-input-group" style={{ marginTop: 14 }}>
+            <label htmlFor="doctor-clinical-note">Clinician Note</label>
+            <textarea
+              id="doctor-clinical-note"
+              className="rg-textarea"
+              rows={6}
+              placeholder="Enter clinical findings or follow-up recommendations..."
+              value={doctorNote}
+              onChange={(e) => {
+                updateCurrentDoctorNote(e.target.value);
+                setPdfSuccessMsg(null);
+              }}
+            />
+          </div>
+
+          <label className="rg-checkbox-row rg-review-confirm">
+            <input
+              type="checkbox"
+              checked={clinicianReviewed}
+              onChange={(e) => {
+                setCurrentClinicianReviewed(e.target.checked);
+                setPdfSuccessMsg(null);
+              }}
+            />
+            <span>Mark report as reviewed by clinician</span>
+          </label>
+
+          {screeningSaveError && (
+            <div className="rg-inline-alert is-error" role="alert" style={{ marginTop: 12 }}>
+              <AlertCircle size={16} aria-hidden="true" />
+              <span>{screeningSaveError}</span>
+            </div>
+          )}
+        </section>
+
+        <article className="rg-report-sheet" aria-label="Report preview">
+          <header className="rg-sheet-header">
+            <div>
+              <div className="rg-sheet-brand">RetinaGuard</div>
+              <div className="rg-sheet-sub">{profile.hospitalName}</div>
+            </div>
+            <div className="rg-sheet-ref">
+              <div className="rg-mono">{referenceId}</div>
+              <div>{formatDateLong(timestampIso)}</div>
+              <span className="rg-sheet-badge">
+                {clinicianReviewed ? "Clinician Reviewed" : "Draft"}
+              </span>
+            </div>
+          </header>
+
+          <div className="rg-sheet-body">
+            <dl className="rg-sheet-meta">
+              <div>
+                <dt>Patient Name</dt>
+                <dd>{patient.patientName || "—"}</dd>
+              </div>
+              <div>
+                <dt>Patient ID</dt>
+                <dd className="rg-mono">{patient.patientId || "—"}</dd>
+              </div>
+              <div>
+                <dt>Age / Sex</dt>
+                <dd>
+                  {[patient.age ? `${patient.age} yrs` : null, patient.sex || null]
+                    .filter(Boolean)
+                    .join(" · ") || "—"}
+                </dd>
+              </div>
+              <div>
+                <dt>Eye / Clinician</dt>
+                <dd>
+                  {patient.eye}
+                  {profile.doctorName ? ` · ${profile.doctorName}` : ""}
+                </dd>
+              </div>
+            </dl>
+
+            <div className="rg-sheet-grade">
+              <div>
+                <div className="rg-sheet-grade-label">Predicted DR Grade</div>
+                <div className="rg-sheet-grade-val">
+                  Grade {result.predicted_grade} — {result.predicted_label}
+                </div>
+              </div>
+              <div className="rg-sheet-conf rg-mono">
+                {(result.confidence * 100).toFixed(1)}%
+              </div>
+            </div>
+
+            <div className="rg-sheet-images">
+              <figure>
+                <img src={originalImageDataUrl} alt="Original retinal photograph in report" />
+                <figcaption>Original Retinal Photograph</figcaption>
+              </figure>
+              <figure>
+                <img
+                  src={
+                    result.explainability.gradcam_overlay_data_uri ||
+                    result.explainability.preprocessed_image_data_uri
+                  }
+                  alt="Grad-CAM visual overlay in report"
+                />
+                <figcaption>
+                  {result.explainability.gradcam_overlay_data_uri
+                    ? "Grad-CAM Overlay"
+                    : "Retinal Image View"}
+                </figcaption>
+              </figure>
+            </div>
+
+            <div className="rg-sheet-section">
+              <h4>Five-Class Probabilities</h4>
+              <div className="rg-sheet-probs">
+                {result.probabilities.map((p) => (
+                  <div key={p.grade} className="rg-sheet-prob-row">
+                    <span>
+                      {p.grade}: {p.label}
+                    </span>
+                    <span className="rg-mono">{(p.probability * 100).toFixed(1)}%</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="rg-sheet-section rg-clinical-interp">
+              <h4>Clinical Interpretation</h4>
+
+              <div className="rg-interp-block">
+                <h5>A. Predicted Clinical Classification</h5>
+                <p>
+                  <strong>{clinicalGuide.classificationTitle}.</strong>{" "}
+                  {clinicalGuide.predictedClassification}
+                </p>
+              </div>
+
+              <div className="rg-interp-block">
+                <h5>B. Medical Interpretation</h5>
+                <p>{clinicalGuide.medicalInterpretation}</p>
+              </div>
+
+              <div className="rg-interp-block">
+                <h5>C. Clinical Significance</h5>
+                <p>{clinicalGuide.clinicalSignificance}</p>
+              </div>
+
+              <div className="rg-interp-block">
+                <h5>D. Recommended Clinical Review</h5>
+                <p>{clinicalGuide.recommendedClinicalReview}</p>
+              </div>
+            </div>
+
+            <div className="rg-sheet-section">
+              <h4>Clinician Note</h4>
+              <p className="rg-sheet-note-box">
+                {doctorNote.trim() || "No clinical note entered."}
+              </p>
+            </div>
+
+            <footer className="rg-sheet-disclaimer">
+              {SHORT_CLINICAL_DISCLAIMER}
+            </footer>
+          </div>
+        </article>
+      </div>
+    </div>
+  );
+}

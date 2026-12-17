@@ -30,9 +30,14 @@ import torch
 import torch.nn as nn
 import yaml
 
-from ml.evaluation.metrics import compute_classification_metrics, plot_confusion_matrix
+from ml.evaluation.metrics import (
+    compute_classification_metrics,
+    plot_confusion_matrix,
+    plot_training_curves,
+)
 from ml.preprocessing.fundus import PreprocessingConfig, load_preprocessing_config
 from ml.preprocessing.isolation import compute_train_class_weights
+from ml.training.cache import build_preprocessed_cache
 from ml.training.dataset import (
     create_dataloaders,
     load_manifest_rows,
@@ -70,6 +75,7 @@ class TrainingConfig:
     selection_metric: str = "macro_f1"
     grad_clip_norm: float = 1.0
     checkpoint_dir: str = "artifacts/checkpoints/efficientnet_b0"
+    preprocessed_cache_dir: str | None = None
 
 
 def load_training_config(
@@ -95,6 +101,9 @@ def load_training_config(
         selection_metric=str(tr.get("selection_metric", "macro_f1")),
         grad_clip_norm=float(tr.get("grad_clip_norm", 1.0)),
         checkpoint_dir=str(tr.get("checkpoint_dir", "artifacts/checkpoints/efficientnet_b0")),
+        preprocessed_cache_dir=(
+            str(tr["preprocessed_cache_dir"]) if tr.get("preprocessed_cache_dir") else None
+        ),
     )
 
     aug = data.get("augmentation", {})
@@ -113,6 +122,61 @@ def load_training_config(
         else PreprocessingConfig(target_size=model_cfg.image_size)
     )
     return model_cfg, train_cfg, aug_cfg, prep_cfg
+
+
+def verify_checkpoint_compatibility(
+    checkpoint_path: str | Path,
+    model_config: ModelConfig,
+    *,
+    map_location: str | torch.device = "cpu",
+) -> dict[str, Any]:
+    """Verify an existing checkpoint can be loaded cleanly and matches ``model_config``.
+
+    Prevents silent restarts or accidental overwriting of valid checkpoints.
+    Raises ``RuntimeError`` with actionable details if the checkpoint is corrupt
+    or architecturally incompatible (e.g., different backbone, num_classes, or image_size).
+    """
+    path = Path(checkpoint_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Checkpoint not found: {path}")
+    try:
+        payload = torch.load(path, map_location=map_location, weights_only=False)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Existing checkpoint {path} could not be loaded ({type(exc).__name__}: {exc}). "
+            "Refusing to overwrite or silently start fresh; inspect or move the corrupt file first."
+        ) from exc
+
+    if not isinstance(payload, dict) or "model_state_dict" not in payload:
+        raise RuntimeError(
+            f"Existing checkpoint {path} is missing 'model_state_dict'. "
+            "Refusing to overwrite or silently start fresh."
+        )
+
+    saved_cfg = payload.get("model_config", {})
+    mismatches: list[str] = []
+    for field in ("architecture", "num_classes", "image_size"):
+        if field in saved_cfg and saved_cfg[field] != getattr(model_config, field):
+            mismatches.append(
+                f"{field}: checkpoint={saved_cfg[field]} vs current={getattr(model_config, field)}"
+            )
+    if mismatches:
+        raise RuntimeError(
+            f"Checkpoint {path} is incompatible with current ModelConfig ({'; '.join(mismatches)}). "
+            "Use a matching config or a separate output_dir to preserve existing checkpoints."
+        )
+
+    extra = payload.get("extra_metadata", {})
+    return {
+        "checkpoint_path": str(path),
+        "compatible": True,
+        "epoch": int(payload.get("epoch", 0)),
+        "best_epoch": int(extra.get("best_epoch", payload.get("epoch", 0))),
+        "best_score": extra.get("best_score"),
+        "has_optimizer_state": "optimizer_state_dict" in payload,
+        "has_scheduler_state": "scheduler_state_dict" in payload,
+        "has_scaler_state": isinstance(extra.get("scaler_state_dict"), dict),
+    }
 
 
 def set_global_seed(seed: int) -> None:
@@ -195,6 +259,8 @@ def train_efficientnet(
     output_dir: str | Path | None = None,
     resume_from: str | Path | None = None,
     device: str | torch.device | None = None,
+    preprocessed_cache_dir: str | Path | None = None,
+    verbose: bool = True,
 ) -> dict[str, Any]:
     """Train EfficientNet-B0 on Phase 1 ``train`` split and checkpoint best on ``val``."""
     set_global_seed(training_config.seed)
@@ -209,24 +275,44 @@ def train_efficientnet(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     prep_cfg = preprocessing_config or PreprocessingConfig(target_size=model_config.image_size)
+
+    # Enforce Phase 1 cross-split ID & duplicate-group isolation before loading any images.
+    isolation_summary = validate_manifest_isolation(manifest_dir)
+
+    # Optional deterministic 224x224 preprocessing cache (strictly per-image, zero leakage).
+    active_cache_dir = preprocessed_cache_dir or training_config.preprocessed_cache_dir
+    cache_meta: dict[str, Any] | None = None
+    loader_source: str | Path = source_path
+    use_cached_inputs = False
+    if active_cache_dir is not None:
+        cache_meta = build_preprocessed_cache(
+            source_path=source_path,
+            manifest_dir=manifest_dir,
+            cache_dir=active_cache_dir,
+            preprocessing_config=prep_cfg,
+            splits=("train", "val"),
+            verbose=verbose,
+        )
+        loader_source = Path(active_cache_dir)
+        use_cached_inputs = True
+
     train_tf = build_train_transform(
         preprocessing_config=prep_cfg,
         normalization_mean=model_config.normalization_mean,
         normalization_std=model_config.normalization_std,
         augmentation_config=augmentation_config,
+        skip_opencv_preprocessing=use_cached_inputs,
     )
     eval_tf = build_eval_transform(
         preprocessing_config=prep_cfg,
         normalization_mean=model_config.normalization_mean,
         normalization_std=model_config.normalization_std,
+        skip_opencv_preprocessing=use_cached_inputs,
     )
-
-    # Enforce Phase 1 cross-split ID & duplicate-group isolation before loading any images.
-    isolation_summary = validate_manifest_isolation(manifest_dir)
 
     loaders = create_dataloaders(
         manifest_dir=manifest_dir,
-        source_path=source_path,
+        source_path=loader_source,
         train_transform=train_tf,
         eval_transform=eval_tf,
         batch_size=training_config.batch_size,
@@ -281,7 +367,13 @@ def train_efficientnet(
     history: list[dict[str, Any]] = []
     epochs_without_improvement = 0
 
+    best_ckpt_path = out_dir / "best_checkpoint.pt"
+    last_ckpt_path = out_dir / "last_checkpoint.pt"
+
+    # Never silently overwrite an existing best_checkpoint.pt or last_checkpoint.pt
+    # without verifying loadability & architectural compatibility first.
     if resume_from is not None and Path(resume_from).is_file():
+        verify_checkpoint_compatibility(resume_from, model_config, map_location=resolved_device)
         ckpt = torch.load(resume_from, map_location=resolved_device, weights_only=False)
         model.load_state_dict(ckpt["model_state_dict"])
         if "optimizer_state_dict" in ckpt:
@@ -295,14 +387,40 @@ def train_efficientnet(
         best_score = float(prev_meta.get("best_score", -1.0))
         best_epoch = int(prev_meta.get("best_epoch", 0))
         best_val_metrics = dict(prev_meta.get("best_val_metrics", {}))
+        if not best_val_metrics and best_ckpt_path.is_file():
+            verify_checkpoint_compatibility(best_ckpt_path, model_config, map_location=resolved_device)
+            best_payload = torch.load(best_ckpt_path, map_location=resolved_device, weights_only=False)
+            best_val_metrics = dict(best_payload.get("metrics", {}))
+            if best_score < 0 and best_val_metrics:
+                best_score = float(best_val_metrics.get(training_config.selection_metric, -1.0))
         epochs_without_improvement = int(prev_meta.get("epochs_without_improvement", 0))
         history = list(prev_meta.get("history", []))
+        if verbose:
+            print(
+                f"[train] Resuming from {resume_from} at epoch {start_epoch}/{training_config.epochs} "
+                f"(best_epoch={best_epoch}, best_{training_config.selection_metric}={best_score:.4f}, "
+                f"no_improve={epochs_without_improvement}/{training_config.early_stopping_patience})",
+                flush=True,
+            )
+    elif best_ckpt_path.is_file() or last_ckpt_path.is_file():
+        raise RuntimeError(
+            f"Existing checkpoint(s) found in {out_dir} (best={best_ckpt_path.is_file()}, "
+            f"last={last_ckpt_path.is_file()}) but resume_from was not provided. "
+            "Pass resume_from=last_checkpoint.pt to resume safely, or choose a new output_dir "
+            "to avoid overwriting existing checkpoints."
+        )
 
-    best_ckpt_path = out_dir / "best_checkpoint.pt"
-    last_ckpt_path = out_dir / "last_checkpoint.pt"
     selection_key = training_config.selection_metric
     early_stopped = False
     t_start = time.time()
+
+    if verbose:
+        print(
+            f"[train] EfficientNet-B0 | device={resolved_device} | amp={use_amp} | "
+            f"batch_size={training_config.batch_size} | epochs={start_epoch}..{training_config.epochs} | "
+            f"cached_224={use_cached_inputs} | output_dir={out_dir}",
+            flush=True,
+        )
 
     for epoch in range(start_epoch, training_config.epochs + 1):
         epoch_t0 = time.time()
@@ -397,8 +515,25 @@ def train_efficientnet(
             extra_metadata=last_extra,
         )
 
+        if verbose:
+            best_tag = " [NEW BEST]" if improved else ""
+            print(
+                f"Epoch {epoch:02d}/{training_config.epochs:02d} | "
+                f"train_loss={train_loss:.4f} | val_loss={val_metrics['val_loss']:.4f} | "
+                f"val_acc={val_metrics['accuracy']:.4f} | val_bal_acc={val_metrics['balanced_accuracy']:.4f} | "
+                f"val_macro_f1={val_metrics['macro_f1']:.4f} | val_qwk={val_metrics['quadratic_weighted_kappa']:.4f} | "
+                f"lr={current_lr:.2e} | {epoch_sec:.1f}s{best_tag}",
+                flush=True,
+            )
+
         if epochs_without_improvement >= training_config.early_stopping_patience:
             early_stopped = True
+            if verbose:
+                print(
+                    f"[train] Early stopping triggered at epoch {epoch} "
+                    f"(patience={training_config.early_stopping_patience}, best_epoch={best_epoch}).",
+                    flush=True,
+                )
             break
 
     total_duration_sec = round(time.time() - t_start, 2)
@@ -427,6 +562,10 @@ def train_efficientnet(
             title=f"Validation Confusion Matrix (Best Epoch {best_epoch})",
         )
 
+    curves_path = out_dir / "training_curves.png"
+    if history:
+        plot_training_curves(history, curves_path)
+
     config_snapshot_path = out_dir / "training_config_snapshot.yaml"
     config_snapshot_payload = {
         "model": asdict(model_config),
@@ -451,6 +590,7 @@ def train_efficientnet(
         "best_selection_score": round(best_score, 4),
         "total_duration_sec": total_duration_sec,
         "manifest_isolation": isolation_summary,
+        "preprocessed_cache": cache_meta,
         "train_class_weights": class_weights_dict,
         "runtime": runtime_meta,
         "config": config_snapshot_payload,
@@ -460,6 +600,7 @@ def train_efficientnet(
             "training_history": str(history_path),
             "validation_report": str(val_report_path),
             "validation_confusion_matrix": str(cm_path),
+            "training_curves": str(curves_path),
             "config_snapshot": str(config_snapshot_path),
         },
     }
@@ -474,6 +615,7 @@ def train_efficientnet(
         "training_history": str(history_path),
         "validation_report": str(val_report_path),
         "validation_confusion_matrix": str(cm_path),
+        "training_curves": str(curves_path),
         "config_snapshot": str(config_snapshot_path),
         "experiment_metadata": str(experiment_meta_path),
         "best_epoch": best_epoch,

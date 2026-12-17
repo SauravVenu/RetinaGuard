@@ -9,15 +9,52 @@ returns a clean JSON payload with an educational research disclaimer.
 
 from __future__ import annotations
 
+import base64
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
+import uuid
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
 
+from sqlalchemy import select
+
+from backend.auth import (
+    get_app_env,
+    get_current_doctor,
+    is_cookie_secure,
+    parse_bool_env,
+    validate_runtime_security_config,
+)
+from backend.db import (
+    create_db_engine,
+    create_session_factory,
+    ensure_default_hospital,
+    get_db,
+    init_db_schema,
+)
+from backend.models import Doctor, Patient
+from backend.routes.auth import router as auth_router
+from backend.routes.patients import router as patients_router
+from backend.routes.screenings import (
+    create_screening_from_prediction,
+    router as screenings_router,
+    validate_eye_value,
+)
 from backend.schemas import HealthResponse, PredictionResponse
+from backend.storage import (
+    LocalPrivateStorageBackend,
+    PrivateStorageBackend,
+    StorageError,
+    StorageObjectNotFoundError,
+    StoragePathError,
+    build_screening_object_path,
+    create_storage_backend,
+    extension_for_content_type,
+)
 from ml.inference.predictor import EDUCATIONAL_DISCLAIMER, RetinaGuardPredictor
 
 ALLOWED_CONTENT_TYPES = frozenset(
@@ -45,17 +82,69 @@ def create_app(
     *,
     checkpoint_path: Optional[str] = None,
     allow_untrained_fallback: Optional[bool] = None,
+    database_url: Optional[str] = None,
+    jwt_secret: Optional[str] = None,
+    require_auth: Optional[bool] = None,
+    env: Optional[str] = None,
+    cookie_secure: Optional[bool] = None,
+    storage_backend: Optional[PrivateStorageBackend] = None,
+    storage_dir: Optional[str] = None,
 ) -> FastAPI:
-    """Construct the RetinaGuard FastAPI app with singleton model lifecycle."""
+    """Construct the RetinaGuard FastAPI app with singleton model and database lifecycle."""
     fallback_flag = (
         allow_untrained_fallback
         if allow_untrained_fallback is not None
-        else os.environ.get("RETINAGUARD_ALLOW_DEMO_FALLBACK", "false").lower() == "true"
+        else parse_bool_env("RETINAGUARD_ALLOW_DEMO_FALLBACK", default=False)
     )
     resolved_ckpt = _resolve_checkpoint_path(checkpoint_path)
 
+    cors_origins_raw = os.environ.get(
+        "RETINAGUARD_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+    )
+    cors_origins = [o.strip() for o in cors_origins_raw.split(",") if o.strip()]
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        resolved_env = get_app_env(env)
+        resolved_require_auth = (
+            require_auth
+            if require_auth is not None
+            else parse_bool_env("RETINAGUARD_REQUIRE_AUTH", default=True)
+        )
+        resolved_cookie_secure = (
+            cookie_secure
+            if cookie_secure is not None
+            else is_cookie_secure(resolved_env)
+        )
+        validated_jwt_secret = validate_runtime_security_config(
+            env=resolved_env,
+            require_auth=resolved_require_auth,
+            jwt_secret=jwt_secret,
+            cookie_secure=resolved_cookie_secure,
+            cors_origins=cors_origins,
+        )
+
+        db_engine = create_db_engine(database_url)
+        init_db_schema(db_engine)
+        session_factory = create_session_factory(db_engine)
+        with session_factory() as init_session:
+            ensure_default_hospital(init_session)
+
+        app.state.env = resolved_env
+        app.state.require_auth = resolved_require_auth
+        app.state.cookie_secure = resolved_cookie_secure
+        app.state.db_engine = db_engine
+        app.state.db_session_factory = session_factory
+        app.state.jwt_secret = validated_jwt_secret
+        app.state.storage = (
+            storage_backend
+            if storage_backend is not None
+            else create_storage_backend(
+                env=resolved_env,
+                signing_secret=validated_jwt_secret,
+                local_root_dir=(Path(storage_dir) if storage_dir else None),
+            )
+        )
         app.state.predictor = RetinaGuardPredictor(
             checkpoint_path=resolved_ckpt,
             preprocessing_config_path=os.environ.get(
@@ -63,7 +152,10 @@ def create_app(
             ),
             allow_untrained_fallback=fallback_flag,
         )
-        yield
+        try:
+            yield
+        finally:
+            db_engine.dispose()
 
     app = FastAPI(
         title="RetinaGuard API",
@@ -75,17 +167,17 @@ def create_app(
         lifespan=lifespan,
     )
 
-    cors_origins_raw = os.environ.get(
-        "RETINAGUARD_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
-    )
-    cors_origins = [o.strip() for o in cors_origins_raw.split(",") if o.strip()]
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_origins,
-        allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["*"],
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
     )
+
+    app.include_router(auth_router)
+    app.include_router(patients_router)
+    app.include_router(screenings_router)
 
     @app.get("/health", response_model=HealthResponse)
     def health_check() -> HealthResponse:
@@ -103,10 +195,34 @@ def create_app(
 
     @app.post("/predict", response_model=PredictionResponse)
     async def predict_fundus(
+        request: Request,
         file: UploadFile = File(...),
         include_gradcam: bool = Query(default=True),
         target_class: Optional[int] = Query(default=None, ge=0, le=4),
+        patient_id: Optional[str] = Query(default=None, max_length=36),
+        eye: str = Query(default="Right Eye (OD)", max_length=32),
+        db=Depends(get_db),
     ) -> PredictionResponse:
+        authenticated_doctor: Optional[Doctor] = None
+        if getattr(request.app.state, "require_auth", True) or patient_id is not None:
+            authenticated_doctor = get_current_doctor(request=request, db=db)
+
+        linked_patient: Optional[Patient] = None
+        validated_eye = validate_eye_value(eye) if patient_id is not None else eye
+        if patient_id is not None:
+            assert authenticated_doctor is not None
+            linked_patient = db.execute(
+                select(Patient).where(
+                    Patient.id == patient_id,
+                    Patient.hospital_id == authenticated_doctor.hospital_id,
+                )
+            ).scalar_one_or_none()
+            if linked_patient is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Patient not found in your hospital.",
+                )
+
         if file.content_type and file.content_type.lower() not in ALLOWED_CONTENT_TYPES:
             raise HTTPException(
                 status_code=400,
@@ -127,7 +243,8 @@ def create_app(
 
         predictor: RetinaGuardPredictor = app.state.predictor
         try:
-            result = predictor.predict_bytes(
+            result = await run_in_threadpool(
+                predictor.predict_bytes,
                 payload,
                 include_gradcam=include_gradcam,
                 target_class=target_class,
@@ -136,10 +253,101 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(
-                status_code=500, detail=f"Inference failed unexpectedly: {exc}"
+                status_code=500, detail="Inference failed unexpectedly."
             ) from exc
 
+        if linked_patient is not None and authenticated_doctor is not None:
+            storage: PrivateStorageBackend = app.state.storage
+            screening_id = str(uuid.uuid4())
+            uploaded_paths: list[str] = []
+            original_ref: Optional[str] = None
+            gradcam_ref: Optional[str] = None
+
+            try:
+                orig_ext = extension_for_content_type(file.content_type)
+                original_ref = build_screening_object_path(
+                    hospital_id=authenticated_doctor.hospital_id,
+                    patient_id=linked_patient.id,
+                    screening_id=screening_id,
+                    artifact_kind="original",
+                    extension=orig_ext,
+                )
+                storage.upload_bytes(
+                    original_ref,
+                    payload,
+                    (file.content_type or "image/png"),
+                )
+                uploaded_paths.append(original_ref)
+
+                explainability = result.get("explainability") or {}
+                gradcam_uri = explainability.get("gradcam_overlay_data_uri")
+                if isinstance(gradcam_uri, str) and "," in gradcam_uri:
+                    gradcam_bytes = base64.b64decode(gradcam_uri.split(",", 1)[1])
+                    gradcam_ref = build_screening_object_path(
+                        hospital_id=authenticated_doctor.hospital_id,
+                        patient_id=linked_patient.id,
+                        screening_id=screening_id,
+                        artifact_kind="gradcam",
+                        extension="png",
+                    )
+                    storage.upload_bytes(gradcam_ref, gradcam_bytes, "image/png")
+                    uploaded_paths.append(gradcam_ref)
+            except Exception as exc:
+                storage.cleanup_uploaded_objects(uploaded_paths)
+                raise HTTPException(
+                    status_code=500,
+                    detail="Failed to store screening artifacts.",
+                ) from exc
+
+            try:
+                saved_record = create_screening_from_prediction(
+                    db,
+                    doctor=authenticated_doctor,
+                    patient=linked_patient,
+                    prediction_result=result,
+                    eye=validated_eye,
+                    original_filename=file.filename,
+                    screening_id=screening_id,
+                    original_image_storage_ref=original_ref,
+                    gradcam_storage_ref=gradcam_ref,
+                )
+            except Exception as exc:
+                db.rollback()
+                storage.cleanup_uploaded_objects(uploaded_paths)
+                raise HTTPException(
+                    status_code=500,
+                    detail="Failed to persist screening record.",
+                ) from exc
+            result = {
+                **result,
+                "screening_record_id": saved_record.id,
+                "screening_reference_id": saved_record.reference_id,
+            }
+
         return PredictionResponse(**result)
+
+    @app.get("/storage/signed")
+    def serve_local_signed_artifact(
+        token: str = Query(..., min_length=10, max_length=2048),
+    ) -> Response:
+        """Serve short-lived HMAC-signed private objects when using local storage backend."""
+        storage = getattr(app.state, "storage", None)
+        if not isinstance(storage, LocalPrivateStorageBackend):
+            raise HTTPException(status_code=404, detail="Signed endpoint unavailable.")
+        try:
+            object_path = storage.verify_signed_token(token)
+            data, content_type = storage.download_bytes(object_path)
+        except StoragePathError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except StorageObjectNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Stored artifact not found.") from exc
+        except StorageError as exc:
+            raise HTTPException(status_code=500, detail="Failed to read stored artifact.") from exc
+        return Response(
+            content=data,
+            media_type=content_type,
+            headers={"Cache-Control": "private, no-store"},
+        )
 
     return app
 

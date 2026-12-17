@@ -1,8 +1,8 @@
 # RetinaGuard — Project Status
 
 **Last Updated:** 2026-12-15  
-**Active Branch:** `phase-2/model-development` (synced with completed Phase 1 `8e39be4`; not merged to `main`)  
-**Overall Engineering Status:** Phase 1 Complete (15/15 strict checks) & Phase 2 Code/Tests Complete; Ready for Phase 3 Real Colab GPU Training
+**Active Branch:** `phase-3/real-aptos-training` (synced with completed Phase 1 `8e39be4` & Phase 2 `e3541d5`; not merged to `main`)  
+**Overall Engineering Status:** Phase 1 COMPLETE (15/15 strict checks) & Phase 2 COMPLETE (43/43 tests); Phase 3 Ready for Real Colab GPU Training (Preflight Passes Phase 1 Gate; Awaits Colab GPU + APTOS Archive)
 
 ---
 
@@ -11,8 +11,8 @@
 | Phase | Code Implemented | Locally Tested (Synthetic / Integration) | Real Colab Dataset / GPU Validated |
 | --- | --- | --- | --- |
 | **1. Dataset Preparation & Validation** | **COMPLETE** (`aptos_audit.py`, `colab_data.py`, `fundus.py`, `quality.py`, `dedup.py`, `isolation.py`, `splits.py`, `phase1_closure.py`, Notebooks 01 & 02; Notebook 02 Cell 6 safeguard preserved at `DUPLICATE_GROUPING_VALIDATED = False`) | Yes (`32 passed` across 6 Phase 1 test suites + `15/15` strict `phase1_closure --validate-only` checks) | **COMPLETE** — All 14 recovered deliverables + 3 original SHA-256-verified audit charts (`artifacts/audit/*`, `manifests/splits/*`, `artifacts/splits/*`) independently validated (`3,662` rows -> `2,618 / 518 / 526` across `3,521` unique groups, `133` multi-image groups, `37` label conflicts, zero cross-split ID/group/SHA-256 leakage, duplicate-group-aware only since APTOS lacks patient IDs) |
-| **2. Model Development** | **COMPLETE** (`ml/training/{model,transforms,dataset,trainer}.py`, `ml/evaluation/{metrics,evaluator}.py`, `configs/model_training.yaml`, Notebook 03; enforces Phase 1 manifest isolation, no silent split generation, full experiment tracking, and AMP/early-stopping resume) | Yes (`test_phase2_model.py`: 8/8 passed; `test_phase3_to_6_pipeline.py`: 3/3 passed on synthetic fixtures) | **Ready for Colab GPU** (Phase 1 manifests verified & synced in `manifests/splits/`; real training awaits Colab APTOS archive + CUDA GPU) |
-| **3. Model Training & Optimisation** | Yes (`ml/training/trainer.py`, Notebook 03) | Yes (1-epoch train + checkpoint resume verified on synthetic ZIP) | **Pending** (run Notebook 03 on Colab GPU) |
+| **2. Model Development** | **COMPLETE** (`ml/training/{model,transforms,dataset,trainer}.py`, `ml/evaluation/{metrics,evaluator}.py`, `configs/model_training.yaml`, Notebook 03; enforces Phase 1 manifest isolation, no silent split generation, full experiment tracking, and AMP/early-stopping resume) | Yes (`test_phase2_model.py`: 8/8 passed; `test_phase3_to_6_pipeline.py`: 3/3 passed on synthetic fixtures) | **Ready for Colab GPU** (Phase 1 manifests verified & synced in `manifests/splits/`) |
+| **3. Model Training & Optimisation** | **READY** (`ml/training/trainer.py`, `ml/training/phase3_runner.py`, Notebook 03; preflight passes Phase 1 strict validator `COMPLETE`, enforces APTOS integrity, GPU/VRAM/storage check, resumable `last_checkpoint.pt`, and no silent split regeneration) | Yes (`test_phase3_preflight.py`: 3/3 passed; synthetic train + resume verified) | **Ready for Colab GPU** (local preflight passes Phase 1 gate `COMPLETE` & manifest isolation `3,662` rows; real training awaits Colab GPU + APTOS archive) |
 | **4. Evaluation & External Validation** | Yes (`ml/evaluation/metrics.py`, `evaluator.py`, `external.py`) | Yes (internal test + synthetic IDRiD + unavailable Messidor-2 verified) | **Pending** (real APTOS test + accessible IDRiD/Messidor-2 in Colab) |
 | **5. Explainable AI (Grad-CAM)** | Yes (`ml/explainability/gradcam.py`) | Yes (hook lifecycle, 224×224 overlay, 3-panel PNG verified) | **Pending** (real trained checkpoint visuals in Colab) |
 | **6. Final Model Selection** | Yes (`ml/evaluation/model_selection.py`, `ml/inference/predictor.py`) | Yes (selection metadata + freezing verified) | **Pending** (selection over real trained checkpoint) |
