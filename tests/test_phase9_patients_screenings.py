@@ -396,3 +396,376 @@ def test_screening_persistence_predict_integration_and_hospital_isolation(tmp_pa
         assert [p["id"] for p in list_b_patients] == [pat_b["id"]]
         list_b_screenings = client.get("/screenings", headers=headers_b).json()
         assert list_b_screenings == []
+
+
+
+def _valid_probs(grade: int = 0, conf: float = 0.9) -> list[dict]:
+    labels = ["No DR", "Mild", "Moderate", "Severe", "Proliferative DR"]
+    rem = round((1.0 - conf) / 4.0, 6)
+    return [
+        {"grade": i, "label": labels[i], "probability": conf if i == grade else rem}
+        for i in range(5)
+    ]
+
+
+def test_schema_extra_forbid_prediction_consistency_and_review_state_guards(
+    tmp_path: Path,
+) -> None:
+    app, db_url = _create_stepb_app(tmp_path)
+
+    with TestClient(app) as client:
+        hosp_a_id, _ = bootstrap_first_hospital_admin(
+            hospital_code="RG-CLINIC",
+            hospital_name="Hospital Alpha",
+            login_id="ADMIN-REM-1",
+            full_name="Admin Rem",
+            password="AdminRemPass#2026!",
+            database_url=db_url,
+        )
+        token = _login_bearer(
+            client, hospital_id="ADMIN-REM-1", password="AdminRemPass#2026!", hospital_code="RG-CLINIC"
+        )
+        headers = {"Authorization": f"Bearer {token}"}
+
+        # 1. Extra/protected fields rejected with 422 on patient create
+        assert (
+            client.post(
+                "/patients",
+                headers=headers,
+                json={
+                    "hospital_patient_id": "MRN-EXT-1",
+                    "full_name": "Synthetic Extra",
+                    "hospital_id": "forged-hospital-id",
+                },
+            ).status_code
+            == 422
+        )
+
+        pat = client.post(
+            "/patients",
+            headers=headers,
+            json={"hospital_patient_id": "MRN-EXT-1", "full_name": "Synthetic Valid"},
+        ).json()
+
+        # Extra/protected field rejected on patient PATCH
+        assert (
+            client.patch(
+                f"/patients/{pat['id']}",
+                headers=headers,
+                json={"full_name": "Valid Name", "created_by_doctor_id": "forged"},
+            ).status_code
+            == 422
+        )
+
+        # 2. Exact MRN lookup is case-sensitive and returns exact match
+        exact_hit = client.get("/patients", params={"exact_mrn": "MRN-EXT-1"}, headers=headers)
+        assert exact_hit.status_code == 200
+        assert [p["id"] for p in exact_hit.json()] == [pat["id"]]
+        exact_miss = client.get("/patients", params={"exact_mrn": "mrn-ext-1"}, headers=headers)
+        assert exact_miss.status_code == 200
+        assert exact_miss.json() == []
+
+        # 3. Prediction consistency checks on POST /screenings
+        base_payload = {
+            "patient_id": pat["id"],
+            "predicted_grade": 0,
+            "predicted_label": "No DR",
+            "confidence": 0.9,
+            "probabilities": _valid_probs(0, 0.9),
+            "model_architecture": "efficientnet_b0",
+        }
+
+        # Extra protected field rejected
+        assert (
+            client.post(
+                "/screenings",
+                headers=headers,
+                json={**base_payload, "doctor_id": "forged-doc"},
+            ).status_code
+            == 422
+        )
+        # Duplicate grades rejected
+        dup_grades = [{"grade": 0, "label": "No DR", "probability": 0.2} for _ in range(5)]
+        assert (
+            client.post(
+                "/screenings",
+                headers=headers,
+                json={**base_payload, "probabilities": dup_grades, "confidence": 0.2},
+            ).status_code
+            == 422
+        )
+        # Probability sum != 1.0 rejected
+        bad_sum = _valid_probs(0, 0.9)
+        bad_sum[0]["probability"] = 0.5
+        assert (
+            client.post(
+                "/screenings",
+                headers=headers,
+                json={**base_payload, "probabilities": bad_sum, "confidence": 0.5},
+            ).status_code
+            == 422
+        )
+        # Grade/label mismatch rejected
+        assert (
+            client.post(
+                "/screenings",
+                headers=headers,
+                json={**base_payload, "predicted_label": "Proliferative DR"},
+            ).status_code
+            == 422
+        )
+        # Confidence mismatch rejected
+        assert (
+            client.post(
+                "/screenings",
+                headers=headers,
+                json={**base_payload, "confidence": 0.4},
+            ).status_code
+            == 422
+        )
+
+        # 4. Private storage ref validation: traversal, encoded traversal, cross-hospital prefix
+        bad_refs = [
+            f"hospitals/{hosp_a_id}/../other/gradcam.png",
+            f"hospitals/{hosp_a_id}/%2e%2e/other/gradcam.png",
+            f"/hospitals/{hosp_a_id}/screenings/s1/gradcam.png",
+            f"hospitals\\{hosp_a_id}\\screenings\\s1\\gradcam.png",
+            "hospitals/other-hospital-uuid/screenings/s1/gradcam.png",
+            "https://evil.example/img.png",
+            "data:image/png;base64,AAAA",
+        ]
+        for ref in bad_refs:
+            r = client.post(
+                "/screenings",
+                headers=headers,
+                json={**base_payload, "gradcam_storage_ref": ref},
+            )
+            assert r.status_code == 422, f"Expected 422 for ref={ref}, got {r.status_code}"
+
+        # Valid screening creation succeeds
+        created = client.post(
+            "/screenings",
+            headers=headers,
+            json={
+                **base_payload,
+                "gradcam_storage_ref": f"hospitals/{hosp_a_id}/screenings/s1/gradcam.png",
+            },
+        )
+        assert created.status_code == 201, created.text
+        sc_id = created.json()["id"]
+
+        # 5. Extra protected field rejected on PATCH /screenings/{id}
+        assert (
+            client.patch(
+                f"/screenings/{sc_id}",
+                headers=headers,
+                json={"predicted_grade": 4},
+            ).status_code
+            == 422
+        )
+
+        # 6. Contradictory review/status transitions rejected with 422
+        assert (
+            client.patch(
+                f"/screenings/{sc_id}",
+                headers=headers,
+                json={"clinician_reviewed": False, "status": "reviewed"},
+            ).status_code
+            == 422
+        )
+        assert (
+            client.patch(
+                f"/screenings/{sc_id}",
+                headers=headers,
+                json={"clinician_reviewed": True, "status": "completed"},
+            ).status_code
+            == 422
+        )
+
+        # Valid review -> reverse review clears timestamp and restores 'completed'
+        rev = client.patch(
+            f"/screenings/{sc_id}",
+            headers=headers,
+            json={"clinician_reviewed": True},
+        )
+        assert rev.status_code == 200
+        assert rev.json()["status"] == "reviewed"
+        assert rev.json()["clinician_reviewed_at"] is not None
+
+        unrev = client.patch(
+            f"/screenings/{sc_id}",
+            headers=headers,
+            json={"clinician_reviewed": False},
+        )
+        assert unrev.status_code == 200
+        assert unrev.json()["status"] == "completed"
+        assert unrev.json()["clinician_reviewed"] is False
+        assert unrev.json()["clinician_reviewed_at"] is None
+
+
+def test_csrf_pending_disabled_doctors_reference_retry_and_predict_rollback(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    from sqlalchemy import func, select
+    from sqlalchemy.exc import IntegrityError
+    from backend.auth import CSRF_HEADER_EXPECTED, CSRF_HEADER_NAME
+    from backend.db import create_session_factory
+    from backend.models import ScreeningRecord
+    import backend.main as backend_main
+    import backend.routes.screenings as screenings_mod
+
+    app, db_url = _create_stepb_app(tmp_path)
+    png_bytes = _make_synthetic_png()
+
+    with TestClient(app) as client:
+        bootstrap_first_hospital_admin(
+            hospital_code="RG-CLINIC",
+            hospital_name="Hospital Alpha",
+            login_id="ADMIN-CSRF",
+            full_name="Admin CSRF",
+            password="AdminCsrfPass#2026!",
+            database_url=db_url,
+        )
+
+        # Cookie-authenticated session
+        login_resp = client.post(
+            "/auth/login",
+            json={
+                "hospital_id": "ADMIN-CSRF",
+                "password": "AdminCsrfPass#2026!",
+                "hospital_code": "RG-CLINIC",
+            },
+        )
+        assert login_resp.status_code == 200
+        admin_token = login_resp.json()["access_token"]
+        csrf_hdr = {CSRF_HEADER_NAME: CSRF_HEADER_EXPECTED}
+
+        # 1. Cookie-authenticated mutations without CSRF header MUST fail with 403
+        assert (
+            client.post(
+                "/patients",
+                json={"hospital_patient_id": "MRN-CSRF-1", "full_name": "CSRF Patient"},
+            ).status_code
+            == 403
+        )
+        pat_ok = client.post(
+            "/patients",
+            headers=csrf_hdr,
+            json={"hospital_patient_id": "MRN-CSRF-1", "full_name": "CSRF Patient"},
+        )
+        assert pat_ok.status_code == 201
+        pat_id = pat_ok.json()["id"]
+
+        assert (
+            client.patch(f"/patients/{pat_id}", json={"full_name": "No CSRF"}).status_code == 403
+        )
+        assert (
+            client.post(
+                "/screenings",
+                json={
+                    "patient_id": pat_id,
+                    "predicted_grade": 0,
+                    "predicted_label": "No DR",
+                    "confidence": 0.9,
+                    "probabilities": _valid_probs(0, 0.9),
+                    "model_architecture": "efficientnet_b0",
+                },
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/predict",
+                params={"patient_id": pat_id},
+                files={"file": ("eye.png", png_bytes, "image/png")},
+            ).status_code
+            == 403
+        )
+
+        # 2. Pending and disabled doctors rejected (403) on /patients and /screenings
+        reg = client.post(
+            "/auth/register",
+            json={
+                "full_name": "Dr. Pending Doc",
+                "hospital_id": "DR-PEND-1",
+                "password": "PendingPassword#1",
+                "hospital_code": "RG-CLINIC",
+            },
+        )
+        doc_id = reg.json()["doctor"]["id"]
+        # Approve, login, then disable -> token rejected with 403
+        client.post(
+            f"/auth/admin/doctors/{doc_id}/approve",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        doc_token = _login_bearer(
+            client, hospital_id="DR-PEND-1", password="PendingPassword#1", hospital_code="RG-CLINIC"
+        )
+        client.post(
+            f"/auth/admin/doctors/{doc_id}/disable",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert (
+            client.get("/patients", headers={"Authorization": f"Bearer {doc_token}"}).status_code
+            == 403
+        )
+        assert (
+            client.get("/screenings", headers={"Authorization": f"Bearer {doc_token}"}).status_code
+            == 403
+        )
+
+        # 3. Reference ID collision retry: force first reference_id to collide, second succeeds
+        first = client.post(
+            "/screenings",
+            headers={"Authorization": f"Bearer {admin_token}"},
+            json={
+                "patient_id": pat_id,
+                "predicted_grade": 0,
+                "predicted_label": "No DR",
+                "confidence": 0.9,
+                "probabilities": _valid_probs(0, 0.9),
+                "model_architecture": "efficientnet_b0",
+            },
+        )
+        assert first.status_code == 201
+        existing_ref = first.json()["reference_id"]
+
+        refs = iter([existing_ref, "RG-20261217-UNIQUE123456"])
+        monkeypatch.setattr(screenings_mod, "generate_screening_reference", lambda: next(refs))
+        second = client.post(
+            "/screenings",
+            headers={"Authorization": f"Bearer {admin_token}"},
+            json={
+                "patient_id": pat_id,
+                "predicted_grade": 0,
+                "predicted_label": "No DR",
+                "confidence": 0.9,
+                "probabilities": _valid_probs(0, 0.9),
+                "model_architecture": "efficientnet_b0",
+            },
+        )
+        assert second.status_code == 201
+        assert second.json()["reference_id"] == "RG-20261217-UNIQUE123456"
+
+        # 4. Simulated persistence failure in /predict rolls back and returns safe 500
+        def _fail_persist(*args, **kwargs):
+            raise IntegrityError("INSERT", {}, Exception("internal_db_secret_column"))
+
+        monkeypatch.setattr(backend_main, "create_screening_from_prediction", _fail_persist)
+        pred_fail = client.post(
+            "/predict",
+            params={"patient_id": pat_id},
+            headers={"Authorization": f"Bearer {admin_token}"},
+            files={"file": ("eye.png", png_bytes, "image/png")},
+        )
+        assert pred_fail.status_code == 500
+        assert pred_fail.json()["detail"] == "Failed to persist screening record."
+        assert "internal_db_secret_column" not in pred_fail.text
+
+        # Confirm exactly 2 screenings exist (no partial 3rd record)
+        engine = create_db_engine(db_url)
+        with create_session_factory(engine)() as db:
+            count = db.execute(select(func.count(ScreeningRecord.id))).scalar_one()
+            assert count == 2
+        engine.dispose()
