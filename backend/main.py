@@ -18,6 +18,8 @@ from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Uploa
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 
+from sqlalchemy import select
+
 from backend.auth import (
     get_app_env,
     get_current_doctor,
@@ -32,7 +34,14 @@ from backend.db import (
     get_db,
     init_db_schema,
 )
+from backend.models import Doctor, Patient
 from backend.routes.auth import router as auth_router
+from backend.routes.patients import router as patients_router
+from backend.routes.screenings import (
+    create_screening_from_prediction,
+    router as screenings_router,
+    validate_eye_value,
+)
 from backend.schemas import HealthResponse, PredictionResponse
 from ml.inference.predictor import EDUCATIONAL_DISCLAIMER, RetinaGuardPredictor
 
@@ -144,6 +153,8 @@ def create_app(
     )
 
     app.include_router(auth_router)
+    app.include_router(patients_router)
+    app.include_router(screenings_router)
 
     @app.get("/health", response_model=HealthResponse)
     def health_check() -> HealthResponse:
@@ -165,10 +176,29 @@ def create_app(
         file: UploadFile = File(...),
         include_gradcam: bool = Query(default=True),
         target_class: Optional[int] = Query(default=None, ge=0, le=4),
+        patient_id: Optional[str] = Query(default=None, max_length=36),
+        eye: str = Query(default="Right Eye (OD)", max_length=32),
         db=Depends(get_db),
     ) -> PredictionResponse:
-        if getattr(request.app.state, "require_auth", True):
-            get_current_doctor(request=request, db=db)
+        authenticated_doctor: Optional[Doctor] = None
+        if getattr(request.app.state, "require_auth", True) or patient_id is not None:
+            authenticated_doctor = get_current_doctor(request=request, db=db)
+
+        linked_patient: Optional[Patient] = None
+        validated_eye = validate_eye_value(eye) if patient_id is not None else eye
+        if patient_id is not None:
+            assert authenticated_doctor is not None
+            linked_patient = db.execute(
+                select(Patient).where(
+                    Patient.id == patient_id,
+                    Patient.hospital_id == authenticated_doctor.hospital_id,
+                )
+            ).scalar_one_or_none()
+            if linked_patient is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Patient not found in your hospital.",
+                )
 
         if file.content_type and file.content_type.lower() not in ALLOWED_CONTENT_TYPES:
             raise HTTPException(
@@ -202,6 +232,21 @@ def create_app(
             raise HTTPException(
                 status_code=500, detail=f"Inference failed unexpectedly: {exc}"
             ) from exc
+
+        if linked_patient is not None and authenticated_doctor is not None:
+            saved_record = create_screening_from_prediction(
+                db,
+                doctor=authenticated_doctor,
+                patient=linked_patient,
+                prediction_result=result,
+                eye=validated_eye,
+                original_filename=file.filename,
+            )
+            result = {
+                **result,
+                "screening_record_id": saved_record.id,
+                "screening_reference_id": saved_record.reference_id,
+            }
 
         return PredictionResponse(**result)
 

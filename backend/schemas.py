@@ -65,6 +65,8 @@ class PredictionResponse(BaseModel):
     explainability: ExplainabilitySchema
     model_info: dict[str, Any]
     disclaimer: str
+    screening_record_id: Optional[str] = None
+    screening_reference_id: Optional[str] = None
 
 
 # Phase 9: Doctor authentication and hospital-admin approval schemas
@@ -116,3 +118,96 @@ class LogoutResponse(BaseModel):
 class DoctorStatusActionResponse(BaseModel):
     message: str
     doctor: DoctorProfileResponse
+
+
+
+# Phase 9 Step B: Patient management and screening record schemas
+
+
+class PatientCreateRequest(BaseModel):
+    hospital_patient_id: str = Field(..., min_length=1, max_length=128)
+    full_name: str = Field(..., min_length=2, max_length=200)
+    age: Optional[int] = Field(default=None, ge=1, le=120)
+    sex: Optional[str] = Field(default=None, max_length=32)
+
+
+class PatientUpdateRequest(BaseModel):
+    hospital_patient_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
+    full_name: Optional[str] = Field(default=None, min_length=2, max_length=200)
+    age: Optional[int] = Field(default=None, ge=1, le=120)
+    sex: Optional[str] = Field(default=None, max_length=32)
+
+
+class PatientResponse(BaseModel):
+    id: str
+    hospital_id: str
+    hospital_patient_id: str
+    full_name: str
+    age: Optional[int] = None
+    sex: Optional[str] = None
+    created_by_doctor_id: Optional[str] = None
+    screening_count: int = 0
+    created_at: str
+    updated_at: str
+
+
+class ScreeningCreateRequest(BaseModel):
+    patient_id: str = Field(..., min_length=1, max_length=36)
+    eye: str = Field(default="Right Eye (OD)", max_length=32)
+    predicted_grade: int = Field(..., ge=0, le=4)
+    predicted_label: str = Field(..., min_length=1, max_length=64)
+    confidence: float = Field(..., ge=0.0, le=1.0)
+    probabilities: list[ClassProbability] = Field(..., min_length=5, max_length=5)
+    model_architecture: str = Field(..., min_length=1, max_length=64)
+    model_version: Optional[str] = Field(default=None, max_length=128)
+    status: str = Field(default="completed", max_length=32)
+    is_uncertain: bool = False
+    uncertainty: Optional[dict[str, Any]] = None
+    quality_passed: bool = True
+    quality: Optional[dict[str, Any]] = None
+    gradcam_storage_ref: Optional[str] = Field(default=None, max_length=512)
+    report_storage_ref: Optional[str] = Field(default=None, max_length=512)
+    original_filename: Optional[str] = Field(default=None, max_length=255)
+    doctor_note: str = Field(default="", max_length=4000)
+
+
+class ScreeningUpdateRequest(BaseModel):
+    doctor_note: Optional[str] = Field(default=None, max_length=4000)
+    clinician_reviewed: Optional[bool] = None
+    status: Optional[str] = Field(default=None, max_length=32)
+    gradcam_storage_ref: Optional[str] = Field(default=None, max_length=512)
+    report_storage_ref: Optional[str] = Field(default=None, max_length=512)
+
+
+class ScreeningRecordResponse(BaseModel):
+    id: str
+    reference_id: str
+    hospital_id: str
+    patient_id: str
+    patient_name: str
+    hospital_patient_id: str
+    patient_age: Optional[int] = None
+    patient_sex: Optional[str] = None
+    doctor_id: Optional[str] = None
+    doctor_name: Optional[str] = None
+    eye: str
+    screened_at: str
+    predicted_grade: int
+    predicted_label: str
+    confidence: float
+    probabilities: list[ClassProbability]
+    model_architecture: str
+    model_version: Optional[str] = None
+    status: str
+    is_uncertain: bool
+    uncertainty: Optional[dict[str, Any]] = None
+    quality_passed: bool
+    quality: Optional[dict[str, Any]] = None
+    gradcam_storage_ref: Optional[str] = None
+    report_storage_ref: Optional[str] = None
+    original_filename: Optional[str] = None
+    doctor_note: str
+    clinician_reviewed: bool
+    clinician_reviewed_at: Optional[str] = None
+    created_at: str
+    updated_at: str
