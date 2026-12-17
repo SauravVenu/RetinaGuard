@@ -39,6 +39,7 @@ def _create_stepb_app(tmp_path: Path):
         jwt_secret=TEST_JWT_SECRET,
         env="test",
         require_auth=True,
+        storage_dir=str(tmp_path / "private_storage"),
     )
     return app, db_url
 
@@ -308,7 +309,10 @@ def test_screening_persistence_predict_integration_and_hospital_isolation(tmp_pa
         assert rec["hospital_id"] == hosp_a_id
         assert rec["eye"] == "Left Eye (OS)"
         assert len(rec["probabilities"]) == 5
-        assert rec["gradcam_storage_ref"] is None  # no raw image binary stored
+        assert rec["gradcam_storage_ref"] == (
+            f"hospitals/{hosp_a_id}/patients/{pat_a['id']}/screenings/{screening_id}/gradcam.png"
+        )
+        assert not rec["gradcam_storage_ref"].startswith("data:")  # no raw image binary stored
 
         # Reject public URLs and base64 data URIs in storage_ref fields
         bad_url = client.patch(
