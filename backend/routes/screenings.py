@@ -37,7 +37,7 @@ from backend.storage import (
     StoragePathError,
     build_screening_object_path,
     get_signed_url_ttl_seconds,
-    validate_hospital_object_path,
+    validate_screening_artifact_path,
 )
 
 router = APIRouter(prefix="/screenings", tags=["screenings"])
@@ -255,16 +255,6 @@ def create_screening_record(
 
     cleaned_eye = validate_eye_value(payload.eye)
     cleaned_status = validate_status_value(payload.status)
-    gradcam_ref = validate_private_storage_ref(
-        payload.gradcam_storage_ref,
-        "gradcam_storage_ref",
-        expected_hospital_id=doctor.hospital_id,
-    )
-    report_ref = validate_private_storage_ref(
-        payload.report_storage_ref,
-        "report_storage_ref",
-        expected_hospital_id=doctor.hospital_id,
-    )
 
     record = ScreeningRecord(
         reference_id=generate_screening_reference(),
@@ -283,8 +273,9 @@ def create_screening_record(
         uncertainty_json=payload.uncertainty,
         quality_passed=payload.quality_passed,
         quality_json=payload.quality,
-        gradcam_storage_ref=gradcam_ref,
-        report_storage_ref=report_ref,
+        original_image_storage_ref=None,
+        gradcam_storage_ref=None,
+        report_storage_ref=None,
         original_filename=payload.original_filename.strip() if payload.original_filename else None,
         doctor_note=payload.doctor_note.strip(),
         clinician_reviewed=(cleaned_status == "reviewed"),
@@ -442,20 +433,6 @@ def update_screening_record(
             rec.clinician_reviewed = False
             rec.clinician_reviewed_at = None
 
-    if "gradcam_storage_ref" in payload.model_fields_set:
-        rec.gradcam_storage_ref = validate_private_storage_ref(
-            payload.gradcam_storage_ref,
-            "gradcam_storage_ref",
-            expected_hospital_id=doctor.hospital_id,
-        )
-
-    if "report_storage_ref" in payload.model_fields_set:
-        rec.report_storage_ref = validate_private_storage_ref(
-            payload.report_storage_ref,
-            "report_storage_ref",
-            expected_hospital_id=doctor.hospital_id,
-        )
-
     rec.updated_at = now
     try:
         db.commit()
@@ -530,11 +507,17 @@ def _resolve_artifact_ref(rec: ScreeningRecord, artifact_kind: str, hospital_id:
             detail=f"Requested {artifact_kind} artifact is not available for this screening.",
         )
     try:
-        return validate_hospital_object_path(ref, expected_hospital_id=hospital_id)
+        return validate_screening_artifact_path(
+            ref,
+            expected_hospital_id=hospital_id,
+            expected_patient_id=rec.patient_id,
+            expected_screening_id=rec.id,
+            artifact_kind=artifact_kind,
+        )
     except StoragePathError as exc:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Stored artifact reference failed hospital namespace verification.",
+            detail="Stored artifact reference failed screening ownership verification.",
         ) from exc
 
 
@@ -546,14 +529,15 @@ async def upload_screening_report_pdf(
     doctor: Doctor = Depends(get_current_doctor),
     db: Session = Depends(get_db),
 ) -> ScreeningRecordResponse:
-    """Upload a generated clinical PDF report into hospital-scoped private storage."""
+    """Upload a generated clinical PDF report into an immutable versioned private object."""
     rec, patient = _get_hospital_screening_and_patient_or_404(
         db, screening_id=screening_id, hospital_id=doctor.hospital_id
     )
-    if file.content_type and file.content_type.lower() != "application/pdf":
+    content_type = (file.content_type or "").split(";", 1)[0].strip().lower()
+    if content_type != "application/pdf":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Only application/pdf report files are accepted.",
+            detail="Content-Type must be application/pdf for report uploads.",
         )
     pdf_bytes = await file.read()
     if not pdf_bytes:
@@ -573,31 +557,38 @@ async def upload_screening_report_pdf(
         )
 
     storage = _get_storage(request)
-    report_ref = build_screening_object_path(
+    previous_report_ref = rec.report_storage_ref
+    new_report_ref = build_screening_object_path(
         hospital_id=doctor.hospital_id,
         patient_id=patient.id,
         screening_id=rec.id,
         artifact_kind="report",
+        version_id=uuid.uuid4().hex,
     )
     try:
-        storage.upload_bytes(report_ref, pdf_bytes, "application/pdf")
+        storage.upload_bytes(new_report_ref, pdf_bytes, "application/pdf")
     except StorageError as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to store PDF report.",
         ) from exc
 
-    rec.report_storage_ref = report_ref
+    rec.report_storage_ref = new_report_ref
     rec.updated_at = datetime.now(timezone.utc)
     try:
         db.commit()
     except Exception as exc:
         db.rollback()
-        storage.cleanup_uploaded_objects([report_ref])
+        # Only delete the newly uploaded version; previous_report_ref stays intact
+        storage.cleanup_uploaded_objects([new_report_ref])
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to update screening record with stored report.",
         ) from exc
+
+    # Best-effort cleanup of superseded report version after commit succeeds
+    if previous_report_ref and previous_report_ref != new_report_ref:
+        storage.cleanup_uploaded_objects([previous_report_ref])
 
     db.refresh(rec)
     doc = db.get(Doctor, rec.doctor_id) if rec.doctor_id else None

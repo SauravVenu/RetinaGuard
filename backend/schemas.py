@@ -181,8 +181,6 @@ class ScreeningCreateRequest(BaseModel):
     uncertainty: Optional[dict[str, Any]] = None
     quality_passed: bool = True
     quality: Optional[dict[str, Any]] = None
-    gradcam_storage_ref: Optional[str] = Field(default=None, max_length=512)
-    report_storage_ref: Optional[str] = Field(default=None, max_length=512)
     original_filename: Optional[str] = Field(default=None, max_length=255)
     doctor_note: str = Field(default="", max_length=4000)
 
@@ -237,8 +235,6 @@ class ScreeningUpdateRequest(BaseModel):
     doctor_note: Optional[str] = Field(default=None, max_length=4000)
     clinician_reviewed: Optional[bool] = None
     status: Optional[str] = Field(default=None, max_length=32)
-    gradcam_storage_ref: Optional[str] = Field(default=None, max_length=512)
-    report_storage_ref: Optional[str] = Field(default=None, max_length=512)
 
 
 class ScreeningRecordResponse(BaseModel):
