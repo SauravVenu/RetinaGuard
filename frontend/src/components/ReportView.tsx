@@ -10,6 +10,7 @@ import {
   ScanEye,
 } from "lucide-react";
 import { useRetinaGuard } from "@/context/RetinaGuardContext";
+import { uploadScreeningReportPdf } from "@/services/api";
 import {
   getClinicalInterpretation,
   SHORT_CLINICAL_DISCLAIMER,
@@ -84,8 +85,25 @@ export function ReportView() {
 
     try {
       const pdfResult = await generateAndDownloadClinicalPdf(currentScreening, profile);
+      let archiveNote = "";
+      if (currentScreening.screeningRecordId) {
+        try {
+          await uploadScreeningReportPdf(
+            currentScreening.screeningRecordId,
+            pdfResult.blob,
+            pdfResult.filename
+          );
+          archiveNote = " Archived to private hospital storage.";
+        } catch (archiveErr) {
+          setPdfError(
+            archiveErr instanceof Error
+              ? `PDF downloaded locally, but private archive upload failed: ${archiveErr.message}`
+              : "PDF downloaded locally, but private archive upload failed."
+          );
+        }
+      }
       setPdfSuccessMsg(
-        `PDF downloaded: ${pdfResult.filename} (${(pdfResult.sizeBytes / 1024).toFixed(1)} KB).`
+        `PDF downloaded: ${pdfResult.filename} (${(pdfResult.sizeBytes / 1024).toFixed(1)} KB).${archiveNote}`
       );
     } catch (err) {
       setPdfError(

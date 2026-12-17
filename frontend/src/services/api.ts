@@ -3,6 +3,7 @@ import type {
   BackendScreeningRecord,
   HealthResponse,
   PredictionResponse,
+  SignedArtifactUrlResponse,
 } from "@/types/screening";
 
 const CSRF_HEADER_NAME = "X-Requested-With";
@@ -341,5 +342,56 @@ export async function updateScreening(
       body: JSON.stringify(payload),
     },
     "Failed to update screening record"
+  );
+}
+
+
+export async function uploadScreeningReportPdf(
+  screeningId: string,
+  pdfBlob: Blob,
+  filename: string
+): Promise<BackendScreeningRecord> {
+  const formData = new FormData();
+  formData.append("file", pdfBlob, filename);
+
+  let response: Response;
+  try {
+    response = await fetch(
+      `${API_BASE_URL}/screenings/${encodeURIComponent(screeningId)}/report`,
+      {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          [CSRF_HEADER_NAME]: CSRF_HEADER_VALUE,
+        },
+        body: formData,
+      }
+    );
+  } catch {
+    throw new ApiError(
+      `Cannot reach the RetinaGuard backend at ${API_BASE_URL} to archive PDF report.`,
+      null
+    );
+  }
+
+  if (!response.ok) {
+    const detail = await extractApiError(
+      response,
+      `Failed to archive PDF report (HTTP ${response.status}).`
+    );
+    throw new ApiError(detail, response.status);
+  }
+
+  return (await response.json()) as BackendScreeningRecord;
+}
+
+export async function fetchScreeningArtifactSignedUrl(
+  screeningId: string,
+  artifactKind: "original" | "gradcam" | "report"
+): Promise<SignedArtifactUrlResponse> {
+  return authedJsonRequest<SignedArtifactUrlResponse>(
+    `/screenings/${encodeURIComponent(screeningId)}/artifacts/${artifactKind}`,
+    { method: "GET" },
+    `Failed to fetch signed URL for ${artifactKind} artifact`
   );
 }

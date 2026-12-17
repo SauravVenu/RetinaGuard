@@ -10,6 +10,7 @@ import React, {
 } from "react";
 import {
   createPatient,
+  fetchScreeningArtifactSignedUrl,
   findPatientByExactMrn,
   listPatients,
   listScreenings,
@@ -168,6 +169,11 @@ function backendScreeningToUiRecord(
     doctorNote: rec.doctor_note,
     clinicianReviewed: rec.clinician_reviewed,
     clinicianReviewedAtIso: rec.clinician_reviewed_at,
+    storageRefs: {
+      original: rec.original_image_storage_ref,
+      gradcam: rec.gradcam_storage_ref,
+      report: rec.report_storage_ref,
+    },
   };
 }
 
@@ -418,6 +424,56 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
       setScreeningSaveError(null);
       if (nextSection) {
         setActiveSection(nextSection);
+      }
+
+      const target = screeningsRef.current.find((rec) => rec.referenceId === referenceId);
+      const backendId = target?.screeningRecordId;
+      if (!target || !backendId) return;
+
+      const needsOriginal = !target.originalImageDataUrl && Boolean(target.storageRefs?.original);
+      const needsGradcam =
+        !target.result.explainability.gradcam_overlay_data_uri &&
+        Boolean(target.storageRefs?.gradcam);
+
+      if (needsOriginal) {
+        void fetchScreeningArtifactSignedUrl(backendId, "original")
+          .then((signed) => {
+            setSessionScreenings((prev) =>
+              prev.map((rec) =>
+                rec.referenceId === referenceId
+                  ? { ...rec, originalImageDataUrl: signed.signed_url }
+                  : rec
+              )
+            );
+          })
+          .catch(() => {
+            // Leave placeholder if artifact is unavailable
+          });
+      }
+
+      if (needsGradcam) {
+        void fetchScreeningArtifactSignedUrl(backendId, "gradcam")
+          .then((signed) => {
+            setSessionScreenings((prev) =>
+              prev.map((rec) =>
+                rec.referenceId === referenceId
+                  ? {
+                      ...rec,
+                      result: {
+                        ...rec.result,
+                        explainability: {
+                          ...rec.result.explainability,
+                          gradcam_overlay_data_uri: signed.signed_url,
+                        },
+                      },
+                    }
+                  : rec
+              )
+            );
+          })
+          .catch(() => {
+            // Leave Grad-CAM unavailable if artifact is missing
+          });
       }
     },
     [setActiveSection]

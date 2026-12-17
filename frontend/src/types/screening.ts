@@ -117,6 +117,7 @@ export interface BackendScreeningRecord {
   uncertainty: UncertaintyReport | null;
   quality_passed: boolean;
   quality: QualityReport | null;
+  original_image_storage_ref: string | null;
   gradcam_storage_ref: string | null;
   report_storage_ref: string | null;
   original_filename: string | null;
@@ -125,6 +126,13 @@ export interface BackendScreeningRecord {
   clinician_reviewed_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface SignedArtifactUrlResponse {
+  artifact: "original" | "gradcam" | "report";
+  signed_url: string;
+  expires_in: number;
+  storage_ref: string;
 }
 
 export interface ScreeningRecord {
@@ -139,4 +147,9 @@ export interface ScreeningRecord {
   doctorNote: string;
   clinicianReviewed: boolean;
   clinicianReviewedAtIso: string | null;
+  storageRefs?: {
+    original?: string | null;
+    gradcam?: string | null;
+    report?: string | null;
+  };
 }
