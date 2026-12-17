@@ -2,10 +2,12 @@
 
 Security invariants:
 - Never creates public buckets or permanent public URLs.
-- Enforces strict relative path layout:
-  ``hospitals/{hospital_id}/patients/{patient_id}/screenings/{screening_id}/{filename}``
+- Production fails closed unless Supabase private storage is explicitly configured.
+- Enforces strict relative path layout bound to hospital, patient, screening, and artifact kind:
+  ``hospitals/{hospital_id}/patients/{patient_id}/screenings/{screening_id}/{artifact_filename}``
 - Server-side service-role credentials only (never exposed to frontend or logged).
-- Short-lived signed URLs (30–900 seconds) generated ONLY after hospital ownership verification.
+- Local development signed URLs use an HMAC-SHA256 key domain-separated from the JWT secret
+  (``retinaguard-local-storage-v1``).
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 from pathlib import Path
 import posixpath
@@ -22,16 +25,24 @@ import re
 import time
 from typing import Optional
 from urllib.parse import quote, unquote
+import uuid
 
 import httpx
+
+logger = logging.getLogger("retinaguard.storage")
 
 DEFAULT_STORAGE_BUCKET = "retinaguard-private"
 DEFAULT_SIGNED_URL_TTL_SECONDS = 300
 MIN_SIGNED_URL_TTL_SECONDS = 30
 MAX_SIGNED_URL_TTL_SECONDS = 900
+LOCAL_STORAGE_KEY_DOMAIN = b"retinaguard-local-storage-v1"
 
 SAFE_ID_SEGMENT_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 SAFE_STORAGE_PATH_PATTERN = re.compile(r"^[A-Za-z0-9._/-]+$")
+
+ORIGINAL_FILENAME_PATTERN = re.compile(r"^original\.(png|jpg|jpeg|webp|bmp|tiff)$")
+GRADCAM_FILENAME_PATTERN = re.compile(r"^gradcam\.png$")
+REPORT_FILENAME_PATTERN = re.compile(r"^(report\.pdf|report/[A-Za-z0-9_-]{8,64}\.pdf)$")
 
 ALLOWED_IMAGE_EXTENSIONS: dict[str, str] = {
     "image/png": "png",
@@ -48,7 +59,7 @@ class StorageError(RuntimeError):
 
 
 class StoragePathError(StorageError):
-    """Raised when an object path violates hospital scoping or traversal rules."""
+    """Raised when an object path violates hospital/screening scoping or traversal rules."""
 
 
 class StorageObjectNotFoundError(StorageError):
@@ -56,7 +67,18 @@ class StorageObjectNotFoundError(StorageError):
 
 
 class StorageNotConfiguredError(StorageError):
-    """Raised when Supabase storage is requested without required server-side credentials."""
+    """Raised when Supabase storage is required but not properly configured."""
+
+
+def derive_local_storage_signing_key(jwt_secret: str) -> bytes:
+    """Derive a domain-separated HMAC-SHA256 key for local signed storage tokens."""
+    if not jwt_secret:
+        raise StorageNotConfiguredError("A non-empty signing secret is required.")
+    return hmac.new(
+        jwt_secret.encode("utf-8"),
+        LOCAL_STORAGE_KEY_DOMAIN,
+        hashlib.sha256,
+    ).digest()
 
 
 def get_signed_url_ttl_seconds(explicit: Optional[int] = None) -> int:
@@ -83,8 +105,9 @@ def build_screening_object_path(
     screening_id: str,
     artifact_kind: str,
     extension: Optional[str] = None,
+    version_id: Optional[str] = None,
 ) -> str:
-    """Build a strict, deterministic hospital-scoped private storage path."""
+    """Build a strict, hospital/patient/screening-scoped private storage path."""
     for name, val in (
         ("hospital_id", hospital_id),
         ("patient_id", patient_id),
@@ -97,16 +120,25 @@ def build_screening_object_path(
         ext = (extension or "png").strip().lower().lstrip(".")
         if ext not in {"png", "jpg", "jpeg", "webp", "bmp", "tiff"}:
             ext = "png"
-        filename = f"original.{ext}"
+        rel_artifact = f"original.{ext}"
     elif artifact_kind == "gradcam":
-        filename = "gradcam.png"
+        rel_artifact = "gradcam.png"
     elif artifact_kind == "report":
-        filename = "report.pdf"
+        ver = (version_id or uuid.uuid4().hex).strip()
+        if not re.match(r"^[A-Za-z0-9_-]{8,64}$", ver):
+            raise StoragePathError("Invalid report version identifier.")
+        rel_artifact = f"report/{ver}.pdf"
     else:
         raise StoragePathError(f"Unsupported artifact kind '{artifact_kind}'.")
 
-    path = f"hospitals/{hospital_id}/patients/{patient_id}/screenings/{screening_id}/{filename}"
-    return validate_hospital_object_path(path, expected_hospital_id=hospital_id)
+    path = f"hospitals/{hospital_id}/patients/{patient_id}/screenings/{screening_id}/{rel_artifact}"
+    return validate_screening_artifact_path(
+        path,
+        expected_hospital_id=hospital_id,
+        expected_patient_id=patient_id,
+        expected_screening_id=screening_id,
+        artifact_kind=artifact_kind,
+    )
 
 
 def validate_hospital_object_path(path: str, *, expected_hospital_id: str) -> str:
@@ -142,6 +174,44 @@ def validate_hospital_object_path(path: str, *, expected_hospital_id: str) -> st
     return normalized
 
 
+def validate_screening_artifact_path(
+    object_path: str,
+    *,
+    expected_hospital_id: str,
+    expected_patient_id: str,
+    expected_screening_id: str,
+    artifact_kind: str,
+) -> str:
+    """Enforce exact ownership binding to hospital, patient, screening, and artifact kind."""
+    normalized = validate_hospital_object_path(
+        object_path, expected_hospital_id=expected_hospital_id
+    )
+    expected_prefix = (
+        f"hospitals/{expected_hospital_id}/patients/{expected_patient_id}"
+        f"/screenings/{expected_screening_id}/"
+    )
+    if not normalized.startswith(expected_prefix):
+        raise StoragePathError(
+            "Storage path does not match the authorized hospital, patient, and screening."
+        )
+
+    suffix = normalized[len(expected_prefix) :]
+    if artifact_kind == "original":
+        pattern = ORIGINAL_FILENAME_PATTERN
+    elif artifact_kind == "gradcam":
+        pattern = GRADCAM_FILENAME_PATTERN
+    elif artifact_kind == "report":
+        pattern = REPORT_FILENAME_PATTERN
+    else:
+        raise StoragePathError(f"Unsupported artifact kind '{artifact_kind}'.")
+
+    if not pattern.match(suffix):
+        raise StoragePathError(
+            f"Storage path filename does not match expected '{artifact_kind}' artifact format."
+        )
+    return normalized
+
+
 class PrivateStorageBackend(ABC):
     """Abstract interface for private hospital-scoped object storage."""
 
@@ -170,13 +240,15 @@ class PrivateStorageBackend(ABC):
         """Create a short-lived signed download URL and return (signed_url, expires_in_seconds)."""
 
     def cleanup_uploaded_objects(self, object_paths: list[str]) -> None:
-        """Best-effort cleanup of uploaded objects after a failed multi-step write."""
+        """Best-effort cleanup of uploaded objects; logs sanitized warning on failure."""
         for path in reversed(object_paths):
             try:
                 self.delete_object(path)
-            except Exception:
-                # Best-effort orphan cleanup; never mask the primary error
-                pass
+            except Exception as exc:
+                logger.warning(
+                    "Best-effort private storage cleanup failed (%s).",
+                    type(exc).__name__,
+                )
 
 
 class SupabaseStorageBackend(PrivateStorageBackend):
@@ -196,9 +268,14 @@ class SupabaseStorageBackend(PrivateStorageBackend):
         cleaned_url = supabase_url.strip().rstrip("/")
         cleaned_key = service_role_key.strip()
         cleaned_bucket = bucket.strip()
-        if not cleaned_url or not cleaned_key or not cleaned_bucket:
+        if (
+            not cleaned_url
+            or not cleaned_url.startswith(("https://", "http://"))
+            or not cleaned_key
+            or not cleaned_bucket
+        ):
             raise StorageNotConfiguredError(
-                "SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and SUPABASE_STORAGE_BUCKET are required."
+                "Valid SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and SUPABASE_STORAGE_BUCKET are required."
             )
         self.supabase_url = cleaned_url
         self._service_role_key = cleaned_key
@@ -216,10 +293,20 @@ class SupabaseStorageBackend(PrivateStorageBackend):
         return headers
 
     def _request(self, method: str, url: str, **kwargs) -> httpx.Response:
-        if self._http_client is not None:
-            return self._http_client.request(method, url, **kwargs)
-        with httpx.Client(timeout=self.timeout_seconds) as client:
-            return client.request(method, url, **kwargs)
+        try:
+            if self._http_client is not None:
+                return self._http_client.request(method, url, **kwargs)
+            with httpx.Client(timeout=self.timeout_seconds) as client:
+                return client.request(method, url, **kwargs)
+        except httpx.TimeoutException as exc:
+            logger.warning("Supabase storage request timed out (%s).", method)
+            raise StorageError("Private storage request timed out.") from exc
+        except httpx.ConnectError as exc:
+            logger.warning("Supabase storage connection failed (%s).", method)
+            raise StorageError("Unable to connect to private storage service.") from exc
+        except httpx.HTTPError as exc:
+            logger.warning("Supabase storage transport error (%s: %s).", method, type(exc).__name__)
+            raise StorageError("Private storage transport error occurred.") from exc
 
     def upload_bytes(self, object_path: str, data: bytes, content_type: str) -> str:
         encoded_path = quote(object_path, safe="/")
@@ -281,7 +368,12 @@ class SupabaseStorageBackend(PrivateStorageBackend):
             raise StorageObjectNotFoundError("Requested storage object was not found.")
         if resp.status_code >= 400:
             raise StorageError(f"Supabase signed URL creation failed with HTTP {resp.status_code}.")
-        payload = resp.json()
+        try:
+            payload = resp.json()
+        except ValueError as exc:
+            raise StorageError("Supabase storage returned a non-JSON signed URL response.") from exc
+        if not isinstance(payload, dict):
+            raise StorageError("Supabase storage returned an unexpected signed URL payload.")
         signed_part = payload.get("signedURL") or payload.get("signedUrl")
         if not isinstance(signed_part, str) or not signed_part.strip():
             raise StorageError("Supabase storage did not return a signed URL.")
@@ -294,8 +386,8 @@ class SupabaseStorageBackend(PrivateStorageBackend):
 class LocalPrivateStorageBackend(PrivateStorageBackend):
     """Gitignored local private storage backend for development and automated tests.
 
-    Issues HMAC-SHA256 short-lived signed tokens validated by ``GET /storage/signed``
-    so local dev/tests exercise the same short-lived signed URL lifecycle as Supabase.
+    Issues HMAC-SHA256 short-lived signed tokens using a domain-separated key derived
+    from the application secret (``retinaguard-local-storage-v1``).
     """
 
     backend_name = "local"
@@ -303,7 +395,7 @@ class LocalPrivateStorageBackend(PrivateStorageBackend):
     def __init__(self, *, root_dir: Path, signing_secret: str) -> None:
         self.root_dir = root_dir.resolve()
         self.root_dir.mkdir(parents=True, exist_ok=True)
-        self._signing_secret = signing_secret.encode("utf-8")
+        self._signing_key = derive_local_storage_signing_key(signing_secret)
 
     def _resolve_safe_file(self, object_path: str) -> Path:
         parts = object_path.split("/")
@@ -372,7 +464,9 @@ class LocalPrivateStorageBackend(PrivateStorageBackend):
         payload = {"p": object_path, "exp": int(time.time()) + ttl}
         raw_payload = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
         encoded_payload = base64.urlsafe_b64encode(raw_payload).decode("ascii").rstrip("=")
-        sig = hmac.new(self._signing_secret, encoded_payload.encode("ascii"), hashlib.sha256).hexdigest()
+        sig = hmac.new(
+            self._signing_key, encoded_payload.encode("ascii"), hashlib.sha256
+        ).hexdigest()
         return f"{encoded_payload}.{sig}", ttl
 
     def verify_signed_token(self, token: str) -> str:
@@ -381,7 +475,7 @@ class LocalPrivateStorageBackend(PrivateStorageBackend):
             raise StoragePathError("Invalid signed storage token.")
         encoded_payload, provided_sig = token.rsplit(".", 1)
         expected_sig = hmac.new(
-            self._signing_secret, encoded_payload.encode("ascii"), hashlib.sha256
+            self._signing_key, encoded_payload.encode("ascii"), hashlib.sha256
         ).hexdigest()
         if not hmac.compare_digest(provided_sig, expected_sig):
             raise StoragePathError("Invalid signed storage token signature.")
@@ -417,13 +511,39 @@ def create_storage_backend(
     signing_secret: str,
     local_root_dir: Optional[Path] = None,
 ) -> PrivateStorageBackend:
-    """Resolve the active private storage backend from environment configuration."""
+    """Resolve the active private storage backend; fails closed in production."""
     explicit_backend = os.environ.get("RETINAGUARD_STORAGE_BACKEND", "").strip().lower()
     supabase_url = os.environ.get("SUPABASE_URL", "").strip()
     service_role_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
-    bucket = os.environ.get("SUPABASE_STORAGE_BUCKET", DEFAULT_STORAGE_BUCKET).strip() or DEFAULT_STORAGE_BUCKET
+    bucket = (
+        os.environ.get("SUPABASE_STORAGE_BUCKET", DEFAULT_STORAGE_BUCKET).strip()
+        or DEFAULT_STORAGE_BUCKET
+    )
 
-    if explicit_backend == "supabase" or (not explicit_backend and supabase_url and service_role_key):
+    if env == "production":
+        if explicit_backend == "local":
+            raise StorageNotConfiguredError(
+                "RETINAGUARD_STORAGE_BACKEND=local is prohibited in production. "
+                "Configure Supabase private storage."
+            )
+        if explicit_backend not in ("", "supabase"):
+            raise StorageNotConfiguredError(
+                f"Invalid RETINAGUARD_STORAGE_BACKEND='{explicit_backend}' for production."
+            )
+        if not supabase_url or not supabase_url.startswith("https://") or not service_role_key:
+            raise StorageNotConfiguredError(
+                "Supabase private storage credentials (HTTPS SUPABASE_URL and "
+                "SUPABASE_SERVICE_ROLE_KEY) are required in production."
+            )
+        return SupabaseStorageBackend(
+            supabase_url=supabase_url,
+            service_role_key=service_role_key,
+            bucket=bucket,
+        )
+
+    if explicit_backend == "supabase" or (
+        not explicit_backend and supabase_url and service_role_key
+    ):
         return SupabaseStorageBackend(
             supabase_url=supabase_url,
             service_role_key=service_role_key,
