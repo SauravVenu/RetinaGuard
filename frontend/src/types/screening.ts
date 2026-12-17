@@ -62,7 +62,7 @@ export interface PredictionResponse {
 
 export type AppSection = "home" | "dashboard" | "upload" | "results" | "report";
 
-export type DashboardTab = "overview" | "history" | "reports";
+export type DashboardTab = "overview" | "history" | "reports" | "approvals";
 
 export interface HospitalProfile {
   hospitalName: string;

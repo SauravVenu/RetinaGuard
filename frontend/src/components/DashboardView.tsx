@@ -1,8 +1,15 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { ArrowRight, FileText, History } from "lucide-react";
+import React, { useCallback, useEffect, useState } from "react";
+import { ArrowRight, FileText, History, ShieldCheck } from "lucide-react";
 import { useRetinaGuard } from "@/context/RetinaGuardContext";
+import {
+  approveDoctorAccount,
+  disableDoctorAccount,
+  listHospitalDoctors,
+  rejectDoctorAccount,
+  type AuthenticatedDoctor,
+} from "@/services/auth";
 import type { BackendPatient, PatientDetails } from "@/types/screening";
 
 const DASHBOARD_SLIDES = [
@@ -28,6 +35,7 @@ function formatShortTime(iso: string): string {
 
 export function DashboardView() {
   const {
+    authenticatedDoctor,
     dashboardTab,
     setActiveSection,
     profile,
@@ -45,6 +53,60 @@ export function DashboardView() {
   const [conflictingPatient, setConflictingPatient] = useState<BackendPatient | null>(null);
   const [isSavingPatient, setIsSavingPatient] = useState(false);
   const [slideIndex, setSlideIndex] = useState(0);
+
+  // Hospital-admin doctor approvals state
+  const [hospitalDoctors, setHospitalDoctors] = useState<AuthenticatedDoctor[]>([]);
+  const [isLoadingDoctors, setIsLoadingDoctors] = useState(false);
+  const [adminError, setAdminError] = useState<string | null>(null);
+  const [adminNotice, setAdminNotice] = useState<string | null>(null);
+  const [busyDoctorId, setBusyDoctorId] = useState<string | null>(null);
+
+  const loadHospitalDoctors = useCallback(async () => {
+    if (authenticatedDoctor?.role !== "hospital_admin") return;
+    setIsLoadingDoctors(true);
+    setAdminError(null);
+    try {
+      const list = await listHospitalDoctors();
+      setHospitalDoctors(list);
+    } catch (err) {
+      setAdminError(
+        err instanceof Error ? err.message : "Failed to load hospital doctor accounts."
+      );
+    } finally {
+      setIsLoadingDoctors(false);
+    }
+  }, [authenticatedDoctor?.role]);
+
+  useEffect(() => {
+    if (dashboardTab === "approvals" && authenticatedDoctor?.role === "hospital_admin") {
+      void loadHospitalDoctors();
+    }
+  }, [dashboardTab, authenticatedDoctor?.role, loadHospitalDoctors]);
+
+  const handleDoctorDecision = async (
+    doctorId: string,
+    action: "approve" | "reject" | "disable"
+  ) => {
+    setBusyDoctorId(doctorId);
+    setAdminError(null);
+    setAdminNotice(null);
+    try {
+      const res =
+        action === "approve"
+          ? await approveDoctorAccount(doctorId)
+          : action === "reject"
+          ? await rejectDoctorAccount(doctorId)
+          : await disableDoctorAccount(doctorId);
+      setAdminNotice(res.message);
+      setHospitalDoctors((prev) =>
+        prev.map((doc) => (doc.id === doctorId ? res.doctor : doc))
+      );
+    } catch (err) {
+      setAdminError(err instanceof Error ? err.message : `Failed to ${action} doctor account.`);
+    } finally {
+      setBusyDoctorId(null);
+    }
+  };
 
   // Single shared 2.5-second slideshow timer for the entire dashboard canvas
   useEffect(() => {
@@ -107,6 +169,129 @@ export function DashboardView() {
     setConflictingPatient(null);
     setActiveSection("upload");
   };
+
+  if (dashboardTab === "approvals") {
+    if (authenticatedDoctor?.role !== "hospital_admin") {
+      return (
+        <section className="rg-card">
+          <div className="rg-empty-state">
+            <div className="rg-empty-icon">
+              <ShieldCheck size={22} />
+            </div>
+            <p className="rg-empty-text">
+              Hospital administrator privileges are required to manage doctor approvals.
+            </p>
+          </div>
+        </section>
+      );
+    }
+
+    return (
+      <section className="rg-card">
+        <div className="rg-card-head">
+          <h2 className="rg-card-title">Doctor Approvals</h2>
+          <button
+            type="button"
+            className="rg-btn rg-btn-secondary"
+            disabled={isLoadingDoctors}
+            onClick={() => void loadHospitalDoctors()}
+          >
+            {isLoadingDoctors ? "Refreshing..." : "Refresh"}
+          </button>
+        </div>
+
+        {adminError && (
+          <div className="rg-inline-alert is-error" role="alert" style={{ marginBottom: 14 }}>
+            <span>{adminError}</span>
+          </div>
+        )}
+
+        {adminNotice && (
+          <div className="rg-inline-alert is-info" role="status" style={{ marginBottom: 14 }}>
+            <span>{adminNotice}</span>
+          </div>
+        )}
+
+        {isLoadingDoctors && hospitalDoctors.length === 0 ? (
+          <p className="rg-empty-text">Loading doctor accounts...</p>
+        ) : hospitalDoctors.length === 0 ? (
+          <div className="rg-empty-state">
+            <div className="rg-empty-icon">
+              <ShieldCheck size={22} />
+            </div>
+            <p className="rg-empty-text">No doctor accounts found for your hospital.</p>
+          </div>
+        ) : (
+          <div className="rg-table-wrap">
+            <table className="rg-table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Hospital ID</th>
+                  <th>Role</th>
+                  <th>Status</th>
+                  <th>Registered</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {hospitalDoctors.map((doc) => {
+                  const isSelf = doc.id === authenticatedDoctor.id;
+                  const isBusy = busyDoctorId === doc.id;
+                  return (
+                    <tr key={doc.id}>
+                      <td>{doc.full_name}</td>
+                      <td className="rg-mono">{doc.hospital_login_id}</td>
+                      <td>{doc.role === "hospital_admin" ? "Hospital Admin" : "Doctor"}</td>
+                      <td style={{ textTransform: "capitalize" }}>{doc.status}</td>
+                      <td>{formatShortTime(doc.created_at)}</td>
+                      <td>
+                        <div className="rg-table-actions">
+                          {doc.status === "pending" && !isSelf && (
+                            <>
+                              <button
+                                type="button"
+                                className="rg-btn rg-btn-sm rg-btn-primary"
+                                disabled={isBusy}
+                                onClick={() => void handleDoctorDecision(doc.id, "approve")}
+                              >
+                                Approve
+                              </button>
+                              <button
+                                type="button"
+                                className="rg-btn rg-btn-sm rg-btn-secondary"
+                                disabled={isBusy}
+                                onClick={() => void handleDoctorDecision(doc.id, "reject")}
+                              >
+                                Reject
+                              </button>
+                            </>
+                          )}
+                          {doc.status === "active" && !isSelf && (
+                            <button
+                              type="button"
+                              className="rg-btn rg-btn-sm rg-btn-secondary"
+                              disabled={isBusy}
+                              onClick={() => void handleDoctorDecision(doc.id, "disable")}
+                            >
+                              Disable
+                            </button>
+                          )}
+                          {(isSelf || doc.status === "rejected" || doc.status === "disabled") && (
+                            <span className="rg-mono">—</span>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    );
+  }
 
   if (dashboardTab === "history" || dashboardTab === "reports") {
     const isReports = dashboardTab === "reports";

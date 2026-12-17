@@ -8,6 +8,7 @@ import {
   LogOut,
   Menu,
   ScanEye,
+  ShieldCheck,
   X,
 } from "lucide-react";
 import { useRetinaGuard } from "@/context/RetinaGuardContext";
@@ -18,6 +19,7 @@ interface WorkspaceShellProps {
 
 export function WorkspaceShell({ children }: WorkspaceShellProps) {
   const {
+    authenticatedDoctor,
     activeSection,
     setActiveSection,
     dashboardTab,
@@ -28,8 +30,9 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
   } = useRetinaGuard();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const isHospitalAdmin = authenticatedDoctor?.role === "hospital_admin";
 
-  const goDashboardTab = (tab: "overview" | "history" | "reports") => {
+  const goDashboardTab = (tab: "overview" | "history" | "reports" | "approvals") => {
     setDashboardTab(tab);
     setActiveSection("dashboard");
     setMobileMenuOpen(false);
@@ -51,6 +54,8 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
       ? "Screening History"
       : dashboardTab === "reports"
       ? "Reports"
+      : dashboardTab === "approvals"
+      ? "Doctor Approvals"
       : "Dashboard";
 
   return (
@@ -131,6 +136,19 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
             <FileText size={17} aria-hidden="true" />
             <span>Reports</span>
           </button>
+
+          {isHospitalAdmin && (
+            <button
+              type="button"
+              className={`rg-nav-item ${
+                activeSection === "dashboard" && dashboardTab === "approvals" ? "is-active" : ""
+              }`}
+              onClick={() => goDashboardTab("approvals")}
+            >
+              <ShieldCheck size={17} aria-hidden="true" />
+              <span>Doctor Approvals</span>
+            </button>
+          )}
         </nav>
 
         <div className="rg-sidebar-footer">

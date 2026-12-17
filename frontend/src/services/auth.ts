@@ -23,7 +23,7 @@ export interface AuthenticatedDoctor {
   hospital_code: string;
   hospital_name: string;
   role: "doctor" | "hospital_admin";
-  status: "pending" | "active" | "disabled";
+  status: "pending" | "active" | "rejected" | "disabled";
   created_at: string;
 }
 
@@ -200,4 +200,54 @@ export async function submitClinicalLogout(): Promise<void> {
   } catch {
     // Always allow local session state to clear even if backend is unreachable
   }
+}
+
+
+export async function listHospitalDoctors(
+  statusFilter?: "pending" | "active" | "rejected" | "disabled"
+): Promise<AuthenticatedDoctor[]> {
+  const qs = statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : "";
+  const res = await fetch(`${API_BASE_URL}/auth/admin/doctors${qs}`, {
+    method: "GET",
+    credentials: "include",
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    const detail = await extractErrorDetail(res, "Failed to load hospital doctor accounts.");
+    throw new Error(detail);
+  }
+  return (await res.json()) as AuthenticatedDoctor[];
+}
+
+async function runDoctorAdminAction(
+  doctorId: string,
+  action: "approve" | "reject" | "disable"
+): Promise<{ message: string; doctor: AuthenticatedDoctor }> {
+  const res = await fetch(
+    `${API_BASE_URL}/auth/admin/doctors/${encodeURIComponent(doctorId)}/${action}`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        [CSRF_HEADER_NAME]: CSRF_HEADER_VALUE,
+      },
+    }
+  );
+  if (!res.ok) {
+    const detail = await extractErrorDetail(res, `Failed to ${action} doctor account.`);
+    throw new Error(detail);
+  }
+  return (await res.json()) as { message: string; doctor: AuthenticatedDoctor };
+}
+
+export function approveDoctorAccount(doctorId: string) {
+  return runDoctorAdminAction(doctorId, "approve");
+}
+
+export function rejectDoctorAccount(doctorId: string) {
+  return runDoctorAdminAction(doctorId, "reject");
+}
+
+export function disableDoctorAccount(doctorId: string) {
+  return runDoctorAdminAction(doctorId, "disable");
 }
