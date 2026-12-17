@@ -56,6 +56,8 @@ export interface PredictionResponse {
   explainability: ExplainabilityReport;
   model_info: Record<string, unknown>;
   disclaimer: string;
+  screening_record_id?: string | null;
+  screening_reference_id?: string | null;
 }
 
 export type AppSection = "home" | "dashboard" | "upload" | "results" | "report";
@@ -70,6 +72,7 @@ export interface HospitalProfile {
 }
 
 export interface PatientDetails {
+  patientRecordId?: string | null;
   patientName: string;
   patientId: string;
   age: string;
@@ -77,7 +80,55 @@ export interface PatientDetails {
   eye: "Right Eye (OD)" | "Left Eye (OS)" | "Both / Unspecified";
 }
 
+export interface BackendPatient {
+  id: string;
+  hospital_id: string;
+  hospital_patient_id: string;
+  full_name: string;
+  age: number | null;
+  sex: string | null;
+  created_by_doctor_id: string | null;
+  screening_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BackendScreeningRecord {
+  id: string;
+  reference_id: string;
+  hospital_id: string;
+  patient_id: string;
+  patient_name: string;
+  hospital_patient_id: string;
+  patient_age: number | null;
+  patient_sex: string | null;
+  doctor_id: string | null;
+  doctor_name: string | null;
+  eye: PatientDetails["eye"];
+  screened_at: string;
+  predicted_grade: number;
+  predicted_label: string;
+  confidence: number;
+  probabilities: ClassProbability[];
+  model_architecture: string;
+  model_version: string | null;
+  status: string;
+  is_uncertain: boolean;
+  uncertainty: UncertaintyReport | null;
+  quality_passed: boolean;
+  quality: QualityReport | null;
+  gradcam_storage_ref: string | null;
+  report_storage_ref: string | null;
+  original_filename: string | null;
+  doctor_note: string;
+  clinician_reviewed: boolean;
+  clinician_reviewed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface ScreeningRecord {
+  screeningRecordId?: string | null;
   referenceId: string;
   timestampIso: string;
   patient: PatientDetails;

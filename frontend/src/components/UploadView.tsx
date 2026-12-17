@@ -82,6 +82,8 @@ export function UploadView() {
     try {
       const prediction = await submitFundusPrediction(selectedFile, {
         includeGradcam,
+        patientId: draftPatient.patientRecordId ?? null,
+        eye: draftPatient.eye,
       });
       recordNewScreening({
         fileName: selectedFile.name,

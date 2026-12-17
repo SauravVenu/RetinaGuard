@@ -33,11 +33,15 @@ export function DashboardView() {
     profile,
     draftPatient,
     updateDraftPatient,
+    saveOrSelectDraftPatient,
+    isLoadingClinicalData,
+    clinicalDataError,
     sessionScreenings,
     selectScreening,
   } = useRetinaGuard();
 
   const [patientError, setPatientError] = useState<string | null>(null);
+  const [isSavingPatient, setIsSavingPatient] = useState(false);
   const [slideIndex, setSlideIndex] = useState(0);
 
   // Single shared 2.5-second slideshow timer for the entire dashboard canvas
@@ -52,7 +56,7 @@ export function DashboardView() {
     return () => window.clearInterval(timer);
   }, []);
 
-  const handleStartScreening = (e: React.FormEvent) => {
+  const handleStartScreening = async (e: React.FormEvent) => {
     e.preventDefault();
     setPatientError(null);
 
@@ -62,6 +66,15 @@ export function DashboardView() {
     }
     if (!draftPatient.patientId.trim()) {
       setPatientError("Enter the patient ID to start a screening.");
+      return;
+    }
+
+    setIsSavingPatient(true);
+    const outcome = await saveOrSelectDraftPatient();
+    setIsSavingPatient(false);
+
+    if (!outcome.ok) {
+      setPatientError(outcome.error || "Unable to save patient details.");
       return;
     }
 
@@ -259,8 +272,12 @@ export function DashboardView() {
               </div>
 
               <div className="rg-form-actions rg-form-actions-divided">
-                <button type="submit" className="rg-btn rg-btn-primary rg-btn-lg">
-                  <span>New Screening</span>
+                <button
+                  type="submit"
+                  className="rg-btn rg-btn-primary rg-btn-lg"
+                  disabled={isSavingPatient}
+                >
+                  <span>{isSavingPatient ? "Saving Patient..." : "New Screening"}</span>
                   <ArrowRight size={16} aria-hidden="true" />
                 </button>
               </div>
@@ -271,7 +288,15 @@ export function DashboardView() {
           <section className="rg-glass-section" aria-label="Recent screenings">
             <h3 className="rg-card-title">Recent Screenings</h3>
 
-            {sessionScreenings.length === 0 ? (
+            {clinicalDataError && (
+              <div className="rg-form-message is-error" role="alert">
+                {clinicalDataError}
+              </div>
+            )}
+
+            {isLoadingClinicalData && sessionScreenings.length === 0 ? (
+              <p className="rg-muted-line">Loading recent screenings...</p>
+            ) : sessionScreenings.length === 0 ? (
               <p className="rg-muted-line">No screenings recorded yet.</p>
             ) : (
               <div className="rg-table-wrap rg-table-surface">
