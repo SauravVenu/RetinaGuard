@@ -152,4 +152,8 @@ export interface ScreeningRecord {
     gradcam?: string | null;
     report?: string | null;
   };
+  artifactUrlExpiresAtMs?: {
+    original?: number | null;
+    gradcam?: number | null;
+  };
 }

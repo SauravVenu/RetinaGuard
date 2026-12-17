@@ -30,7 +30,12 @@ function formatTimestamp(iso: string): string {
 }
 
 export function ResultsView() {
-  const { currentScreening, setActiveSection } = useRetinaGuard();
+  const {
+    currentScreening,
+    setActiveSection,
+    artifactLoadError,
+    refreshScreeningArtifact,
+  } = useRetinaGuard();
   const [viewTab, setViewTab] = useState<InspectionTab>("side-by-side");
 
   if (!currentScreening) {
@@ -113,6 +118,13 @@ export function ResultsView() {
         </div>
       </section>
 
+      {artifactLoadError && (
+        <div className="rg-inline-alert is-error" role="alert">
+          <AlertTriangle size={16} aria-hidden="true" />
+          <span>{artifactLoadError}</span>
+        </div>
+      )}
+
       {result.uncertainty.is_uncertain && (
         <div className="rg-inline-alert is-warn" role="status">
           <AlertTriangle size={16} aria-hidden="true" />
@@ -176,7 +188,11 @@ export function ResultsView() {
             <div className="rg-dual-lightbox">
               <figure className="rg-figure">
                 <div className="rg-lightbox">
-                  <img src={originalImageDataUrl} alt="Original retinal fundus image" />
+                  <img
+                    src={originalImageDataUrl}
+                    alt="Original retinal fundus image"
+                    onError={() => void refreshScreeningArtifact(referenceId, "original")}
+                  />
                 </div>
                 <figcaption>Original Image</figcaption>
               </figure>
@@ -187,6 +203,7 @@ export function ResultsView() {
                     <img
                       src={result.explainability.gradcam_overlay_data_uri!}
                       alt="Grad-CAM visual attribution overlay"
+                      onError={() => void refreshScreeningArtifact(referenceId, "gradcam")}
                     />
                   ) : (
                     <img

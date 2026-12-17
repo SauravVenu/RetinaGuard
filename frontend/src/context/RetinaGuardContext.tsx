@@ -77,6 +77,11 @@ interface RetinaGuardContextValue {
   isSavingScreeningUpdate: boolean;
   screeningSaveError: string | null;
   clearScreeningSaveError: () => void;
+  artifactLoadError: string | null;
+  refreshScreeningArtifact: (
+    referenceId: string,
+    artifactKind: "original" | "gradcam"
+  ) => Promise<void>;
   signOut: () => Promise<void>;
 }
 
@@ -97,6 +102,7 @@ const EMPTY_PATIENT: PatientDetails = {
 };
 
 const NOTE_SAVE_DEBOUNCE_MS = 600;
+const SIGNED_URL_REFRESH_BUFFER_MS = 30_000;
 
 const RetinaGuardContext = createContext<RetinaGuardContextValue | null>(null);
 
@@ -192,9 +198,12 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
   const [currentRefId, setCurrentRefId] = useState<string | null>(null);
   const [isSavingScreeningUpdate, setIsSavingScreeningUpdate] = useState(false);
   const [screeningSaveError, setScreeningSaveError] = useState<string | null>(null);
+  const [artifactLoadError, setArtifactLoadError] = useState<string | null>(null);
 
   const screeningsRef = useRef<ScreeningRecord[]>(sessionScreenings);
   screeningsRef.current = sessionScreenings;
+  const activeSelectionSeqRef = useRef<number>(0);
+  const artifactRetryGuardRef = useRef<Record<string, number>>({});
 
   const noteDebounceTimerRef = useRef<number | null>(null);
   const noteSaveSeqRef = useRef<Record<string, number>>({});
@@ -418,10 +427,79 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
     [draftPatient]
   );
 
+  const refreshScreeningArtifact = useCallback(
+    async (referenceId: string, artifactKind: "original" | "gradcam") => {
+      const target = screeningsRef.current.find((rec) => rec.referenceId === referenceId);
+      const backendId = target?.screeningRecordId;
+      if (!target || !backendId) return;
+
+      const hasRef =
+        artifactKind === "original"
+          ? Boolean(target.storageRefs?.original)
+          : Boolean(target.storageRefs?.gradcam);
+      if (!hasRef) return;
+
+      // Throttle rapid retry loops on broken images (at most once per 5 seconds per artifact)
+      const guardKey = `${referenceId}:${artifactKind}`;
+      const lastAttempt = artifactRetryGuardRef.current[guardKey] ?? 0;
+      if (Date.now() - lastAttempt < 5_000) return;
+      artifactRetryGuardRef.current[guardKey] = Date.now();
+
+      const requestSeq = activeSelectionSeqRef.current;
+      try {
+        const signed = await fetchScreeningArtifactSignedUrl(backendId, artifactKind);
+        if (activeSelectionSeqRef.current !== requestSeq) return;
+        const expiresAtMs =
+          Date.now() + Math.max(5_000, signed.expires_in * 1000 - SIGNED_URL_REFRESH_BUFFER_MS);
+        setArtifactLoadError(null);
+        setSessionScreenings((prev) =>
+          prev.map((rec) => {
+            if (rec.referenceId !== referenceId) return rec;
+            if (artifactKind === "original") {
+              return {
+                ...rec,
+                originalImageDataUrl: signed.signed_url,
+                artifactUrlExpiresAtMs: {
+                  ...rec.artifactUrlExpiresAtMs,
+                  original: expiresAtMs,
+                },
+              };
+            }
+            return {
+              ...rec,
+              result: {
+                ...rec.result,
+                explainability: {
+                  ...rec.result.explainability,
+                  gradcam_overlay_data_uri: signed.signed_url,
+                },
+              },
+              artifactUrlExpiresAtMs: {
+                ...rec.artifactUrlExpiresAtMs,
+                gradcam: expiresAtMs,
+              },
+            };
+          })
+        );
+      } catch (err) {
+        if (activeSelectionSeqRef.current !== requestSeq) return;
+        setArtifactLoadError(
+          err instanceof Error
+            ? `Unable to load stored ${artifactKind} image: ${err.message}`
+            : `Unable to load stored ${artifactKind} image.`
+        );
+      }
+    },
+    []
+  );
+
   const selectScreening = useCallback(
     (referenceId: string, nextSection?: AppSection) => {
+      activeSelectionSeqRef.current += 1;
+      const requestSeq = activeSelectionSeqRef.current;
       setCurrentRefId(referenceId);
       setScreeningSaveError(null);
+      setArtifactLoadError(null);
       if (nextSection) {
         setActiveSection(nextSection);
       }
@@ -430,30 +508,59 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
       const backendId = target?.screeningRecordId;
       if (!target || !backendId) return;
 
-      const needsOriginal = !target.originalImageDataUrl && Boolean(target.storageRefs?.original);
+      const now = Date.now();
+      const origIsDataUri = target.originalImageDataUrl.startsWith("data:");
+      const origExp = target.artifactUrlExpiresAtMs?.original ?? null;
+      const needsOriginal =
+        Boolean(target.storageRefs?.original) &&
+        !origIsDataUri &&
+        (!target.originalImageDataUrl || origExp === null || now >= origExp);
+
+      const camVal = target.result.explainability.gradcam_overlay_data_uri || "";
+      const camIsDataUri = camVal.startsWith("data:");
+      const camExp = target.artifactUrlExpiresAtMs?.gradcam ?? null;
       const needsGradcam =
-        !target.result.explainability.gradcam_overlay_data_uri &&
-        Boolean(target.storageRefs?.gradcam);
+        Boolean(target.storageRefs?.gradcam) &&
+        !camIsDataUri &&
+        (!camVal || camExp === null || now >= camExp);
 
       if (needsOriginal) {
         void fetchScreeningArtifactSignedUrl(backendId, "original")
           .then((signed) => {
+            if (activeSelectionSeqRef.current !== requestSeq) return;
+            const expiresAtMs =
+              Date.now() + Math.max(5_000, signed.expires_in * 1000 - SIGNED_URL_REFRESH_BUFFER_MS);
             setSessionScreenings((prev) =>
               prev.map((rec) =>
                 rec.referenceId === referenceId
-                  ? { ...rec, originalImageDataUrl: signed.signed_url }
+                  ? {
+                      ...rec,
+                      originalImageDataUrl: signed.signed_url,
+                      artifactUrlExpiresAtMs: {
+                        ...rec.artifactUrlExpiresAtMs,
+                        original: expiresAtMs,
+                      },
+                    }
                   : rec
               )
             );
           })
-          .catch(() => {
-            // Leave placeholder if artifact is unavailable
+          .catch((err) => {
+            if (activeSelectionSeqRef.current !== requestSeq) return;
+            setArtifactLoadError(
+              err instanceof Error
+                ? `Unable to load stored retinal image: ${err.message}`
+                : "Unable to load stored retinal image."
+            );
           });
       }
 
       if (needsGradcam) {
         void fetchScreeningArtifactSignedUrl(backendId, "gradcam")
           .then((signed) => {
+            if (activeSelectionSeqRef.current !== requestSeq) return;
+            const expiresAtMs =
+              Date.now() + Math.max(5_000, signed.expires_in * 1000 - SIGNED_URL_REFRESH_BUFFER_MS);
             setSessionScreenings((prev) =>
               prev.map((rec) =>
                 rec.referenceId === referenceId
@@ -466,13 +573,22 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
                           gradcam_overlay_data_uri: signed.signed_url,
                         },
                       },
+                      artifactUrlExpiresAtMs: {
+                        ...rec.artifactUrlExpiresAtMs,
+                        gradcam: expiresAtMs,
+                      },
                     }
                   : rec
               )
             );
           })
-          .catch(() => {
-            // Leave Grad-CAM unavailable if artifact is missing
+          .catch((err) => {
+            if (activeSelectionSeqRef.current !== requestSeq) return;
+            setArtifactLoadError(
+              err instanceof Error
+                ? `Unable to load stored Grad-CAM overlay: ${err.message}`
+                : "Unable to load stored Grad-CAM overlay."
+            );
           });
       }
     },
@@ -675,6 +791,8 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
         isSavingScreeningUpdate,
         screeningSaveError,
         clearScreeningSaveError,
+        artifactLoadError,
+        refreshScreeningArtifact,
         signOut,
       }}
     >
