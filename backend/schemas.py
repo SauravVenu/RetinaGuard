@@ -265,6 +265,7 @@ class ScreeningRecordResponse(BaseModel):
     uncertainty: Optional[dict[str, Any]] = None
     quality_passed: bool
     quality: Optional[dict[str, Any]] = None
+    original_image_storage_ref: Optional[str] = None
     gradcam_storage_ref: Optional[str] = None
     report_storage_ref: Optional[str] = None
     original_filename: Optional[str] = None
@@ -273,3 +274,10 @@ class ScreeningRecordResponse(BaseModel):
     clinician_reviewed_at: Optional[str] = None
     created_at: str
     updated_at: str
+
+
+class SignedArtifactUrlResponse(BaseModel):
+    artifact: str
+    signed_url: str
+    expires_in: int
+    storage_ref: str

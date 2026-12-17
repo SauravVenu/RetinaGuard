@@ -9,7 +9,7 @@ from typing import Any, Optional
 from urllib.parse import unquote
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -28,6 +28,16 @@ from backend.schemas import (
     ScreeningCreateRequest,
     ScreeningRecordResponse,
     ScreeningUpdateRequest,
+    SignedArtifactUrlResponse,
+)
+from backend.storage import (
+    PrivateStorageBackend,
+    StorageError,
+    StorageObjectNotFoundError,
+    StoragePathError,
+    build_screening_object_path,
+    get_signed_url_ttl_seconds,
+    validate_hospital_object_path,
 )
 
 router = APIRouter(prefix="/screenings", tags=["screenings"])
@@ -165,6 +175,7 @@ def serialize_screening_record(
         uncertainty=rec.uncertainty_json,
         quality_passed=rec.quality_passed,
         quality=rec.quality_json,
+        original_image_storage_ref=rec.original_image_storage_ref,
         gradcam_storage_ref=rec.gradcam_storage_ref,
         report_storage_ref=rec.report_storage_ref,
         original_filename=rec.original_filename,
@@ -186,6 +197,9 @@ def create_screening_from_prediction(
     prediction_result: dict[str, Any],
     eye: str = "Right Eye (OD)",
     original_filename: Optional[str] = None,
+    screening_id: Optional[str] = None,
+    original_image_storage_ref: Optional[str] = None,
+    gradcam_storage_ref: Optional[str] = None,
 ) -> ScreeningRecord:
     """Persist a ScreeningRecord directly from a predictor output dict (no raw images stored)."""
     model_info = prediction_result.get("model_info") or {}
@@ -193,6 +207,7 @@ def create_screening_from_prediction(
     quality = prediction_result.get("quality") or {}
 
     record = ScreeningRecord(
+        id=screening_id or str(uuid.uuid4()),
         reference_id=generate_screening_reference(),
         hospital_id=doctor.hospital_id,
         patient_id=patient.id,
@@ -209,7 +224,8 @@ def create_screening_from_prediction(
         uncertainty_json=uncertainty if isinstance(uncertainty, dict) else None,
         quality_passed=bool(quality.get("passed", True)),
         quality_json=quality if isinstance(quality, dict) else None,
-        gradcam_storage_ref=None,
+        original_image_storage_ref=original_image_storage_ref,
+        gradcam_storage_ref=gradcam_storage_ref,
         report_storage_ref=None,
         original_filename=(original_filename[:255] if original_filename else None),
         doctor_note="",
@@ -456,4 +472,214 @@ def update_screening_record(
         rec,
         patient=patient,
         doctor_name=doc.full_name if doc else None,
+    )
+
+
+MAX_PDF_UPLOAD_BYTES = 15 * 1024 * 1024
+VALID_ARTIFACT_KINDS = frozenset({"original", "gradcam", "report"})
+
+
+def _get_storage(request: Request) -> PrivateStorageBackend:
+    storage = getattr(request.app.state, "storage", None)
+    if storage is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Private storage service is not configured.",
+        )
+    return storage
+
+
+def _get_hospital_screening_and_patient_or_404(
+    db: Session,
+    *,
+    screening_id: str,
+    hospital_id: str,
+) -> tuple[ScreeningRecord, Patient]:
+    row = db.execute(
+        select(ScreeningRecord, Patient)
+        .join(Patient, ScreeningRecord.patient_id == Patient.id)
+        .where(
+            ScreeningRecord.id == screening_id,
+            ScreeningRecord.hospital_id == hospital_id,
+            Patient.hospital_id == hospital_id,
+        )
+    ).one_or_none()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Screening record not found.",
+        )
+    return row
+
+
+def _resolve_artifact_ref(rec: ScreeningRecord, artifact_kind: str, hospital_id: str) -> str:
+    if artifact_kind not in VALID_ARTIFACT_KINDS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Invalid artifact type. Must be one of: original, gradcam, report.",
+        )
+    ref_map = {
+        "original": rec.original_image_storage_ref,
+        "gradcam": rec.gradcam_storage_ref,
+        "report": rec.report_storage_ref,
+    }
+    ref = ref_map[artifact_kind]
+    if not ref:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Requested {artifact_kind} artifact is not available for this screening.",
+        )
+    try:
+        return validate_hospital_object_path(ref, expected_hospital_id=hospital_id)
+    except StoragePathError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Stored artifact reference failed hospital namespace verification.",
+        ) from exc
+
+
+@router.post("/{screening_id}/report", response_model=ScreeningRecordResponse)
+async def upload_screening_report_pdf(
+    screening_id: str,
+    request: Request,
+    file: UploadFile = File(...),
+    doctor: Doctor = Depends(get_current_doctor),
+    db: Session = Depends(get_db),
+) -> ScreeningRecordResponse:
+    """Upload a generated clinical PDF report into hospital-scoped private storage."""
+    rec, patient = _get_hospital_screening_and_patient_or_404(
+        db, screening_id=screening_id, hospital_id=doctor.hospital_id
+    )
+    if file.content_type and file.content_type.lower() != "application/pdf":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only application/pdf report files are accepted.",
+        )
+    pdf_bytes = await file.read()
+    if not pdf_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded PDF report is empty.",
+        )
+    if len(pdf_bytes) > MAX_PDF_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Uploaded PDF report exceeds maximum allowed size (15 MB).",
+        )
+    if not pdf_bytes.startswith(b"%PDF-"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded file is not a valid PDF document.",
+        )
+
+    storage = _get_storage(request)
+    report_ref = build_screening_object_path(
+        hospital_id=doctor.hospital_id,
+        patient_id=patient.id,
+        screening_id=rec.id,
+        artifact_kind="report",
+    )
+    try:
+        storage.upload_bytes(report_ref, pdf_bytes, "application/pdf")
+    except StorageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to store PDF report.",
+        ) from exc
+
+    rec.report_storage_ref = report_ref
+    rec.updated_at = datetime.now(timezone.utc)
+    try:
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        storage.cleanup_uploaded_objects([report_ref])
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update screening record with stored report.",
+        ) from exc
+
+    db.refresh(rec)
+    doc = db.get(Doctor, rec.doctor_id) if rec.doctor_id else None
+    return serialize_screening_record(
+        rec,
+        patient=patient,
+        doctor_name=doc.full_name if doc else None,
+    )
+
+
+@router.get("/{screening_id}/artifacts/{artifact_kind}", response_model=SignedArtifactUrlResponse)
+def get_screening_artifact_signed_url(
+    screening_id: str,
+    artifact_kind: str,
+    request: Request,
+    expires_in: Optional[int] = Query(default=None, ge=30, le=900),
+    doctor: Doctor = Depends(get_current_doctor),
+    db: Session = Depends(get_db),
+) -> SignedArtifactUrlResponse:
+    """Issue a short-lived signed URL for a private screening artifact after hospital verification."""
+    rec, _ = _get_hospital_screening_and_patient_or_404(
+        db, screening_id=screening_id, hospital_id=doctor.hospital_id
+    )
+    object_path = _resolve_artifact_ref(rec, artifact_kind, doctor.hospital_id)
+    storage = _get_storage(request)
+    ttl = get_signed_url_ttl_seconds(expires_in)
+
+    try:
+        signed_url, actual_ttl = storage.create_signed_url(
+            object_path,
+            expires_in_seconds=ttl,
+            base_url=str(request.base_url).rstrip("/"),
+        )
+    except StorageObjectNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Stored artifact object was not found.",
+        ) from exc
+    except StorageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to generate signed artifact URL.",
+        ) from exc
+
+    return SignedArtifactUrlResponse(
+        artifact=artifact_kind,
+        signed_url=signed_url,
+        expires_in=actual_ttl,
+        storage_ref=object_path,
+    )
+
+
+@router.get("/{screening_id}/artifacts/{artifact_kind}/content")
+def download_screening_artifact_content(
+    screening_id: str,
+    artifact_kind: str,
+    request: Request,
+    doctor: Doctor = Depends(get_current_doctor),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Stream private screening artifact bytes directly after verifying hospital ownership."""
+    rec, _ = _get_hospital_screening_and_patient_or_404(
+        db, screening_id=screening_id, hospital_id=doctor.hospital_id
+    )
+    object_path = _resolve_artifact_ref(rec, artifact_kind, doctor.hospital_id)
+    storage = _get_storage(request)
+
+    try:
+        data, content_type = storage.download_bytes(object_path)
+    except StorageObjectNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Stored artifact object was not found.",
+        ) from exc
+    except StorageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to retrieve stored artifact.",
+        ) from exc
+
+    return Response(
+        content=data,
+        media_type=content_type,
+        headers={"Cache-Control": "private, no-store"},
     )

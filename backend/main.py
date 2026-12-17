@@ -9,12 +9,14 @@ returns a clean JSON payload with an educational research disclaimer.
 
 from __future__ import annotations
 
+import base64
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
+import uuid
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 
@@ -43,6 +45,16 @@ from backend.routes.screenings import (
     validate_eye_value,
 )
 from backend.schemas import HealthResponse, PredictionResponse
+from backend.storage import (
+    LocalPrivateStorageBackend,
+    PrivateStorageBackend,
+    StorageError,
+    StorageObjectNotFoundError,
+    StoragePathError,
+    build_screening_object_path,
+    create_storage_backend,
+    extension_for_content_type,
+)
 from ml.inference.predictor import EDUCATIONAL_DISCLAIMER, RetinaGuardPredictor
 
 ALLOWED_CONTENT_TYPES = frozenset(
@@ -75,6 +87,8 @@ def create_app(
     require_auth: Optional[bool] = None,
     env: Optional[str] = None,
     cookie_secure: Optional[bool] = None,
+    storage_backend: Optional[PrivateStorageBackend] = None,
+    storage_dir: Optional[str] = None,
 ) -> FastAPI:
     """Construct the RetinaGuard FastAPI app with singleton model and database lifecycle."""
     fallback_flag = (
@@ -122,6 +136,15 @@ def create_app(
         app.state.db_engine = db_engine
         app.state.db_session_factory = session_factory
         app.state.jwt_secret = validated_jwt_secret
+        app.state.storage = (
+            storage_backend
+            if storage_backend is not None
+            else create_storage_backend(
+                env=resolved_env,
+                signing_secret=validated_jwt_secret,
+                local_root_dir=(Path(storage_dir) if storage_dir else None),
+            )
+        )
         app.state.predictor = RetinaGuardPredictor(
             checkpoint_path=resolved_ckpt,
             preprocessing_config_path=os.environ.get(
@@ -234,6 +257,48 @@ def create_app(
             ) from exc
 
         if linked_patient is not None and authenticated_doctor is not None:
+            storage: PrivateStorageBackend = app.state.storage
+            screening_id = str(uuid.uuid4())
+            uploaded_paths: list[str] = []
+            original_ref: Optional[str] = None
+            gradcam_ref: Optional[str] = None
+
+            try:
+                orig_ext = extension_for_content_type(file.content_type)
+                original_ref = build_screening_object_path(
+                    hospital_id=authenticated_doctor.hospital_id,
+                    patient_id=linked_patient.id,
+                    screening_id=screening_id,
+                    artifact_kind="original",
+                    extension=orig_ext,
+                )
+                storage.upload_bytes(
+                    original_ref,
+                    payload,
+                    (file.content_type or "image/png"),
+                )
+                uploaded_paths.append(original_ref)
+
+                explainability = result.get("explainability") or {}
+                gradcam_uri = explainability.get("gradcam_overlay_data_uri")
+                if isinstance(gradcam_uri, str) and "," in gradcam_uri:
+                    gradcam_bytes = base64.b64decode(gradcam_uri.split(",", 1)[1])
+                    gradcam_ref = build_screening_object_path(
+                        hospital_id=authenticated_doctor.hospital_id,
+                        patient_id=linked_patient.id,
+                        screening_id=screening_id,
+                        artifact_kind="gradcam",
+                        extension="png",
+                    )
+                    storage.upload_bytes(gradcam_ref, gradcam_bytes, "image/png")
+                    uploaded_paths.append(gradcam_ref)
+            except Exception as exc:
+                storage.cleanup_uploaded_objects(uploaded_paths)
+                raise HTTPException(
+                    status_code=500,
+                    detail="Failed to store screening artifacts.",
+                ) from exc
+
             try:
                 saved_record = create_screening_from_prediction(
                     db,
@@ -242,9 +307,13 @@ def create_app(
                     prediction_result=result,
                     eye=validated_eye,
                     original_filename=file.filename,
+                    screening_id=screening_id,
+                    original_image_storage_ref=original_ref,
+                    gradcam_storage_ref=gradcam_ref,
                 )
             except Exception as exc:
                 db.rollback()
+                storage.cleanup_uploaded_objects(uploaded_paths)
                 raise HTTPException(
                     status_code=500,
                     detail="Failed to persist screening record.",
@@ -256,6 +325,29 @@ def create_app(
             }
 
         return PredictionResponse(**result)
+
+    @app.get("/storage/signed")
+    def serve_local_signed_artifact(
+        token: str = Query(..., min_length=10, max_length=2048),
+    ) -> Response:
+        """Serve short-lived HMAC-signed private objects when using local storage backend."""
+        storage = getattr(app.state, "storage", None)
+        if not isinstance(storage, LocalPrivateStorageBackend):
+            raise HTTPException(status_code=404, detail="Signed endpoint unavailable.")
+        try:
+            object_path = storage.verify_signed_token(token)
+            data, content_type = storage.download_bytes(object_path)
+        except StoragePathError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except StorageObjectNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Stored artifact not found.") from exc
+        except StorageError as exc:
+            raise HTTPException(status_code=500, detail="Failed to read stored artifact.") from exc
+        return Response(
+            content=data,
+            media_type=content_type,
+            headers={"Cache-Control": "private, no-store"},
+        )
 
     return app
 
