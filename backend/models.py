@@ -246,6 +246,7 @@ class ScreeningRecord(Base):
     quality_passed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     quality_json: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
     # Private storage path references only (never raw binaries or public URLs)
+    original_image_storage_ref: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
     gradcam_storage_ref: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
     report_storage_ref: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
     original_filename: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
