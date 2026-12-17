@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { ArrowRight, FileText, History } from "lucide-react";
 import { useRetinaGuard } from "@/context/RetinaGuardContext";
-import type { PatientDetails } from "@/types/screening";
+import type { BackendPatient, PatientDetails } from "@/types/screening";
 
 const DASHBOARD_SLIDES = [
   "/images/dashboard-1.jpg",
@@ -34,6 +34,7 @@ export function DashboardView() {
     draftPatient,
     updateDraftPatient,
     saveOrSelectDraftPatient,
+    selectExistingPatientForScreening,
     isLoadingClinicalData,
     clinicalDataError,
     sessionScreenings,
@@ -41,6 +42,7 @@ export function DashboardView() {
   } = useRetinaGuard();
 
   const [patientError, setPatientError] = useState<string | null>(null);
+  const [conflictingPatient, setConflictingPatient] = useState<BackendPatient | null>(null);
   const [isSavingPatient, setIsSavingPatient] = useState(false);
   const [slideIndex, setSlideIndex] = useState(0);
 
@@ -59,6 +61,7 @@ export function DashboardView() {
   const handleStartScreening = async (e: React.FormEvent) => {
     e.preventDefault();
     setPatientError(null);
+    setConflictingPatient(null);
 
     if (!draftPatient.patientName.trim()) {
       setPatientError("Enter the patient name to start a screening.");
@@ -74,10 +77,34 @@ export function DashboardView() {
     setIsSavingPatient(false);
 
     if (!outcome.ok) {
+      if (outcome.requiresConfirmation && outcome.existingPatient) {
+        setConflictingPatient(outcome.existingPatient);
+      }
       setPatientError(outcome.error || "Unable to save patient details.");
       return;
     }
 
+    setActiveSection("upload");
+  };
+
+  const handleUseExistingPatient = () => {
+    if (!conflictingPatient) return;
+    selectExistingPatientForScreening(conflictingPatient);
+    setConflictingPatient(null);
+    setPatientError(null);
+    setActiveSection("upload");
+  };
+
+  const handleConfirmOverwritePatient = async () => {
+    setIsSavingPatient(true);
+    setPatientError(null);
+    const outcome = await saveOrSelectDraftPatient({ overwriteExisting: true });
+    setIsSavingPatient(false);
+    if (!outcome.ok) {
+      setPatientError(outcome.error || "Unable to update patient details.");
+      return;
+    }
+    setConflictingPatient(null);
     setActiveSection("upload");
   };
 
@@ -194,7 +221,27 @@ export function DashboardView() {
 
             {patientError && (
               <div className="rg-form-message is-error" role="alert">
-                {patientError}
+                <div>{patientError}</div>
+                {conflictingPatient && (
+                  <div className="rg-table-actions" style={{ marginTop: 10 }}>
+                    <button
+                      type="button"
+                      className="rg-btn rg-btn-sm rg-btn-secondary"
+                      disabled={isSavingPatient}
+                      onClick={handleUseExistingPatient}
+                    >
+                      Use Existing Record
+                    </button>
+                    <button
+                      type="button"
+                      className="rg-btn rg-btn-sm rg-btn-primary"
+                      disabled={isSavingPatient}
+                      onClick={() => void handleConfirmOverwritePatient()}
+                    >
+                      Update Patient Details
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 

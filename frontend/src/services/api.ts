@@ -268,6 +268,19 @@ export async function listPatients(query?: string): Promise<BackendPatient[]> {
   );
 }
 
+export async function findPatientByExactMrn(mrn: string): Promise<BackendPatient | null> {
+  const cleaned = mrn.trim();
+  if (!cleaned) return null;
+  const params = new URLSearchParams();
+  params.set("exact_mrn", cleaned);
+  const matches = await authedJsonRequest<BackendPatient[]>(
+    `/patients?${params.toString()}`,
+    { method: "GET" },
+    "Failed to look up patient by ID"
+  );
+  return matches.find((p) => p.hospital_patient_id === cleaned) ?? null;
+}
+
 export async function getPatient(patientId: string): Promise<BackendPatient> {
   return authedJsonRequest<BackendPatient>(
     `/patients/${encodeURIComponent(patientId)}`,

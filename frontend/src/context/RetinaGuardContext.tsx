@@ -1,8 +1,16 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   createPatient,
+  findPatientByExactMrn,
   listPatients,
   listScreenings,
   updatePatient,
@@ -24,10 +32,12 @@ import type {
   ScreeningRecord,
 } from "@/types/screening";
 
-interface PatientSaveOutcome {
+export interface PatientSaveOutcome {
   ok: boolean;
   error?: string;
   patient?: BackendPatient;
+  requiresConfirmation?: boolean;
+  existingPatient?: BackendPatient;
 }
 
 interface RetinaGuardContextValue {
@@ -48,7 +58,10 @@ interface RetinaGuardContextValue {
   isLoadingClinicalData: boolean;
   clinicalDataError: string | null;
   refreshClinicalData: () => Promise<void>;
-  saveOrSelectDraftPatient: () => Promise<PatientSaveOutcome>;
+  saveOrSelectDraftPatient: (options?: {
+    overwriteExisting?: boolean;
+  }) => Promise<PatientSaveOutcome>;
+  selectExistingPatientForScreening: (patient: BackendPatient) => void;
   sessionScreenings: ScreeningRecord[];
   currentScreening: ScreeningRecord | null;
   selectScreening: (referenceId: string, nextSection?: AppSection) => void;
@@ -60,6 +73,9 @@ interface RetinaGuardContextValue {
   }) => ScreeningRecord;
   updateCurrentDoctorNote: (note: string) => void;
   setCurrentClinicianReviewed: (reviewed: boolean) => void;
+  isSavingScreeningUpdate: boolean;
+  screeningSaveError: string | null;
+  clearScreeningSaveError: () => void;
   signOut: () => Promise<void>;
 }
 
@@ -78,6 +94,8 @@ const EMPTY_PATIENT: PatientDetails = {
   sex: "",
   eye: "Right Eye (OD)",
 };
+
+const NOTE_SAVE_DEBOUNCE_MS = 600;
 
 const RetinaGuardContext = createContext<RetinaGuardContextValue | null>(null);
 
@@ -166,6 +184,27 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
   const [clinicalDataError, setClinicalDataError] = useState<string | null>(null);
   const [sessionScreenings, setSessionScreenings] = useState<ScreeningRecord[]>([]);
   const [currentRefId, setCurrentRefId] = useState<string | null>(null);
+  const [isSavingScreeningUpdate, setIsSavingScreeningUpdate] = useState(false);
+  const [screeningSaveError, setScreeningSaveError] = useState<string | null>(null);
+
+  const screeningsRef = useRef<ScreeningRecord[]>(sessionScreenings);
+  screeningsRef.current = sessionScreenings;
+
+  const noteDebounceTimerRef = useRef<number | null>(null);
+  const noteSaveSeqRef = useRef<Record<string, number>>({});
+  const reviewSaveSeqRef = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    return () => {
+      if (noteDebounceTimerRef.current !== null) {
+        window.clearTimeout(noteDebounceTimerRef.current);
+      }
+    };
+  }, []);
+
+  const clearScreeningSaveError = useCallback(() => {
+    setScreeningSaveError(null);
+  }, []);
 
   const applyDoctorProfile = useCallback((doctor: AuthenticatedDoctor) => {
     setAuthenticatedDoctor(doctor);
@@ -259,73 +298,87 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
     setDraftPatient(EMPTY_PATIENT);
   }, []);
 
-  const saveOrSelectDraftPatient = useCallback(async (): Promise<PatientSaveOutcome> => {
-    const cleanedName = draftPatient.patientName.trim();
-    const cleanedMrn = draftPatient.patientId.trim();
-    const parsedAge = draftPatient.age.trim() ? Number(draftPatient.age.trim()) : null;
-    const cleanedSex = draftPatient.sex.trim() || null;
+  const selectExistingPatientForScreening = useCallback((patient: BackendPatient) => {
+    setDraftPatient((prev) => ({
+      ...prev,
+      patientRecordId: patient.id,
+      patientName: patient.full_name,
+      patientId: patient.hospital_patient_id,
+      age: patient.age !== null ? String(patient.age) : "",
+      sex: patient.sex ?? "",
+    }));
+    setPatients((prev) => [patient, ...prev.filter((p) => p.id !== patient.id)]);
+  }, []);
 
-    if (!cleanedName || cleanedName.length < 2) {
-      return { ok: false, error: "Enter the patient name (at least 2 characters)." };
-    }
-    if (!cleanedMrn) {
-      return { ok: false, error: "Enter the patient ID to start a screening." };
-    }
-    if (
-      parsedAge !== null &&
-      (!Number.isInteger(parsedAge) || parsedAge < 1 || parsedAge > 120)
-    ) {
-      return { ok: false, error: "Patient age must be a whole number between 1 and 120." };
-    }
+  const saveOrSelectDraftPatient = useCallback(
+    async (options?: { overwriteExisting?: boolean }): Promise<PatientSaveOutcome> => {
+      const cleanedName = draftPatient.patientName.trim();
+      const cleanedMrn = draftPatient.patientId.trim();
+      const parsedAge = draftPatient.age.trim() ? Number(draftPatient.age.trim()) : null;
+      const cleanedSex = draftPatient.sex.trim() || null;
 
-    try {
-      const matches = await listPatients(cleanedMrn);
-      const exactMatch = matches.find(
-        (p) => p.hospital_patient_id.toLowerCase() === cleanedMrn.toLowerCase()
-      );
-
-      let saved: BackendPatient;
-      if (exactMatch) {
-        const needsUpdate =
-          exactMatch.full_name !== cleanedName ||
-          exactMatch.age !== parsedAge ||
-          exactMatch.sex !== cleanedSex;
-        saved = needsUpdate
-          ? await updatePatient(exactMatch.id, {
-              full_name: cleanedName,
-              age: parsedAge,
-              sex: cleanedSex,
-            })
-          : exactMatch;
-      } else {
-        saved = await createPatient({
-          hospital_patient_id: cleanedMrn,
-          full_name: cleanedName,
-          age: parsedAge,
-          sex: cleanedSex,
-        });
+      if (!cleanedName || cleanedName.length < 2) {
+        return { ok: false, error: "Enter the patient name (at least 2 characters)." };
+      }
+      if (!cleanedMrn) {
+        return { ok: false, error: "Enter the patient ID to start a screening." };
+      }
+      if (
+        parsedAge !== null &&
+        (!Number.isInteger(parsedAge) || parsedAge < 1 || parsedAge > 120)
+      ) {
+        return { ok: false, error: "Patient age must be a whole number between 1 and 120." };
       }
 
-      setDraftPatient((prev) => ({
-        ...prev,
-        patientRecordId: saved.id,
-        patientName: saved.full_name,
-        patientId: saved.hospital_patient_id,
-        age: saved.age !== null ? String(saved.age) : "",
-        sex: saved.sex ?? "",
-      }));
-      setPatients((prev) => [saved, ...prev.filter((p) => p.id !== saved.id)]);
-      return { ok: true, patient: saved };
-    } catch (err) {
-      return {
-        ok: false,
-        error:
-          err instanceof Error
-            ? err.message
-            : "Unable to save patient record. Confirm the backend is running.",
-      };
-    }
-  }, [draftPatient]);
+      try {
+        const exactMatch = await findPatientByExactMrn(cleanedMrn);
+
+        let saved: BackendPatient;
+        if (exactMatch) {
+          const detailsDiffer =
+            exactMatch.full_name !== cleanedName ||
+            exactMatch.age !== parsedAge ||
+            exactMatch.sex !== cleanedSex;
+
+          if (detailsDiffer && !options?.overwriteExisting) {
+            return {
+              ok: false,
+              requiresConfirmation: true,
+              existingPatient: exactMatch,
+              error: `Patient ID "${exactMatch.hospital_patient_id}" already belongs to ${exactMatch.full_name}. Choose whether to use the existing record or update it.`,
+            };
+          }
+
+          saved = detailsDiffer
+            ? await updatePatient(exactMatch.id, {
+                full_name: cleanedName,
+                age: parsedAge,
+                sex: cleanedSex,
+              })
+            : exactMatch;
+        } else {
+          saved = await createPatient({
+            hospital_patient_id: cleanedMrn,
+            full_name: cleanedName,
+            age: parsedAge,
+            sex: cleanedSex,
+          });
+        }
+
+        selectExistingPatientForScreening(saved);
+        return { ok: true, patient: saved };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : "Unable to save patient record. Confirm the backend is running.",
+        };
+      }
+    },
+    [draftPatient, selectExistingPatientForScreening]
+  );
 
   const recordNewScreening = useCallback(
     (input: {
@@ -353,6 +406,7 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
         ...prev.filter((item) => item.referenceId !== record.referenceId),
       ]);
       setCurrentRefId(record.referenceId);
+      setScreeningSaveError(null);
       return record;
     },
     [draftPatient]
@@ -361,6 +415,7 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
   const selectScreening = useCallback(
     (referenceId: string, nextSection?: AppSection) => {
       setCurrentRefId(referenceId);
+      setScreeningSaveError(null);
       if (nextSection) {
         setActiveSection(nextSection);
       }
@@ -370,53 +425,150 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
 
   const updateCurrentDoctorNote = useCallback(
     (note: string) => {
-      if (!currentRefId) return;
-      let targetBackendId: string | null = null;
+      const targetRec =
+        screeningsRef.current.find((rec) => rec.referenceId === currentRefId) ??
+        screeningsRef.current[0] ??
+        null;
+      if (!targetRec) return;
+
+      const targetRef = targetRec.referenceId;
+      const targetBackendId = targetRec.screeningRecordId ?? null;
+      const previousNote = targetRec.doctorNote;
+
+      setScreeningSaveError(null);
       setSessionScreenings((prev) =>
-        prev.map((rec) => {
-          if (rec.referenceId === currentRefId) {
-            targetBackendId = rec.screeningRecordId ?? null;
-            return { ...rec, doctorNote: note };
-          }
-          return rec;
-        })
+        prev.map((rec) =>
+          rec.referenceId === targetRef ? { ...rec, doctorNote: note } : rec
+        )
       );
-      if (targetBackendId) {
-        void updateScreening(targetBackendId, { doctor_note: note }).catch(() => {
-          // Keep local edit intact if transient network error occurs
-        });
+
+      if (!targetBackendId) return;
+
+      if (noteDebounceTimerRef.current !== null) {
+        window.clearTimeout(noteDebounceTimerRef.current);
       }
+      const nextSeq = (noteSaveSeqRef.current[targetBackendId] ?? 0) + 1;
+      noteSaveSeqRef.current[targetBackendId] = nextSeq;
+
+      noteDebounceTimerRef.current = window.setTimeout(() => {
+        noteDebounceTimerRef.current = null;
+        setIsSavingScreeningUpdate(true);
+        void updateScreening(targetBackendId, { doctor_note: note })
+          .then((saved) => {
+            if (noteSaveSeqRef.current[targetBackendId] !== nextSeq) return;
+            setSessionScreenings((prev) =>
+              prev.map((rec) =>
+                rec.referenceId === targetRef
+                  ? { ...rec, doctorNote: saved.doctor_note }
+                  : rec
+              )
+            );
+          })
+          .catch((err) => {
+            if (noteSaveSeqRef.current[targetBackendId] !== nextSeq) return;
+            setScreeningSaveError(
+              err instanceof Error
+                ? `Failed to save clinician note: ${err.message}`
+                : "Failed to save clinician note. Please try again."
+            );
+            setSessionScreenings((prev) =>
+              prev.map((rec) =>
+                rec.referenceId === targetRef
+                  ? { ...rec, doctorNote: previousNote }
+                  : rec
+              )
+            );
+          })
+          .finally(() => {
+            if (noteSaveSeqRef.current[targetBackendId] === nextSeq) {
+              setIsSavingScreeningUpdate(false);
+            }
+          });
+      }, NOTE_SAVE_DEBOUNCE_MS);
     },
     [currentRefId]
   );
 
   const setCurrentClinicianReviewed = useCallback(
     (reviewed: boolean) => {
-      if (!currentRefId) return;
-      let targetBackendId: string | null = null;
+      const targetRec =
+        screeningsRef.current.find((rec) => rec.referenceId === currentRefId) ??
+        screeningsRef.current[0] ??
+        null;
+      if (!targetRec) return;
+
+      const targetRef = targetRec.referenceId;
+      const targetBackendId = targetRec.screeningRecordId ?? null;
+      const prevReviewed = targetRec.clinicianReviewed;
+      const prevReviewedAt = targetRec.clinicianReviewedAtIso;
+
+      setScreeningSaveError(null);
       setSessionScreenings((prev) =>
-        prev.map((rec) => {
-          if (rec.referenceId === currentRefId) {
-            targetBackendId = rec.screeningRecordId ?? null;
-            return {
-              ...rec,
-              clinicianReviewed: reviewed,
-              clinicianReviewedAtIso: reviewed ? new Date().toISOString() : null,
-            };
-          }
-          return rec;
-        })
+        prev.map((rec) =>
+          rec.referenceId === targetRef
+            ? {
+                ...rec,
+                clinicianReviewed: reviewed,
+                clinicianReviewedAtIso: reviewed ? new Date().toISOString() : null,
+              }
+            : rec
+        )
       );
-      if (targetBackendId) {
-        void updateScreening(targetBackendId, { clinician_reviewed: reviewed }).catch(() => {
-          // Keep local state intact if transient network error occurs
+
+      if (!targetBackendId) return;
+
+      const nextSeq = (reviewSaveSeqRef.current[targetBackendId] ?? 0) + 1;
+      reviewSaveSeqRef.current[targetBackendId] = nextSeq;
+      setIsSavingScreeningUpdate(true);
+
+      void updateScreening(targetBackendId, { clinician_reviewed: reviewed })
+        .then((saved) => {
+          if (reviewSaveSeqRef.current[targetBackendId] !== nextSeq) return;
+          setSessionScreenings((prev) =>
+            prev.map((rec) =>
+              rec.referenceId === targetRef
+                ? {
+                    ...rec,
+                    clinicianReviewed: saved.clinician_reviewed,
+                    clinicianReviewedAtIso: saved.clinician_reviewed_at,
+                  }
+                : rec
+            )
+          );
+        })
+        .catch((err) => {
+          if (reviewSaveSeqRef.current[targetBackendId] !== nextSeq) return;
+          setScreeningSaveError(
+            err instanceof Error
+              ? `Failed to update review status: ${err.message}`
+              : "Failed to update review status. Please try again."
+          );
+          setSessionScreenings((prev) =>
+            prev.map((rec) =>
+              rec.referenceId === targetRef
+                ? {
+                    ...rec,
+                    clinicianReviewed: prevReviewed,
+                    clinicianReviewedAtIso: prevReviewedAt,
+                  }
+                : rec
+            )
+          );
+        })
+        .finally(() => {
+          if (reviewSaveSeqRef.current[targetBackendId] === nextSeq) {
+            setIsSavingScreeningUpdate(false);
+          }
         });
-      }
     },
     [currentRefId]
   );
 
   const signOut = useCallback(async () => {
+    if (noteDebounceTimerRef.current !== null) {
+      window.clearTimeout(noteDebounceTimerRef.current);
+      noteDebounceTimerRef.current = null;
+    }
     await submitClinicalLogout();
     setIsAuthenticated(false);
     setAuthenticatedDoctor(null);
@@ -426,6 +578,7 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
     setSessionScreenings([]);
     setCurrentRefId(null);
     setClinicalDataError(null);
+    setScreeningSaveError(null);
     setDashboardTab("overview");
     setActiveSectionState("home");
   }, []);
@@ -456,12 +609,16 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
         clinicalDataError,
         refreshClinicalData,
         saveOrSelectDraftPatient,
+        selectExistingPatientForScreening,
         sessionScreenings,
         currentScreening,
         selectScreening,
         recordNewScreening,
         updateCurrentDoctorNote,
         setCurrentClinicianReviewed,
+        isSavingScreeningUpdate,
+        screeningSaveError,
+        clearScreeningSaveError,
         signOut,
       }}
     >

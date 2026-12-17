@@ -35,6 +35,7 @@ export function ReportView() {
     setActiveSection,
     updateCurrentDoctorNote,
     setCurrentClinicianReviewed,
+    screeningSaveError,
   } = useRetinaGuard();
 
   const [isGenerating, setIsGenerating] = useState(false);
@@ -177,6 +178,13 @@ export function ReportView() {
             />
             <span>Mark report as reviewed by clinician</span>
           </label>
+
+          {screeningSaveError && (
+            <div className="rg-inline-alert is-error" role="alert" style={{ marginTop: 12 }}>
+              <AlertCircle size={16} aria-hidden="true" />
+              <span>{screeningSaveError}</span>
+            </div>
+          )}
         </section>
 
         <article className="rg-report-sheet" aria-label="Report preview">
