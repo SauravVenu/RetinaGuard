@@ -532,6 +532,8 @@ def test_production_security_defaults_fail_closed(tmp_path: Path, monkeypatch) -
 
     # 7. Default require_auth when unset is True (unauthenticated /predict -> 401)
     #    and production app issues Secure + HttpOnly + SameSite=lax cookies
+    monkeypatch.setenv("SUPABASE_URL", "https://prod-test.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "test-prod-service-role-key")
     db_file = tmp_path / "prod_default.db"
     db_url = f"sqlite:///{db_file.as_posix()}"
     prod_app = create_app(

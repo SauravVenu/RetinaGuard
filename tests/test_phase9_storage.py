@@ -264,7 +264,9 @@ def test_private_storage_upload_signed_url_pdf_archiving_and_cross_hospital_isol
             files={"file": ("report.pdf", pdf_bytes, "application/pdf")},
         )
         assert pdf_up.status_code == 200, pdf_up.text
-        assert pdf_up.json()["report_storage_ref"] == f"{expected_prefix}report.pdf"
+        report_ref_v1 = pdf_up.json()["report_storage_ref"]
+        assert report_ref_v1.startswith(f"{expected_prefix}report/")
+        assert report_ref_v1.endswith(".pdf")
 
         signed_pdf = client.get(f"/screenings/{sc_id}/artifacts/report", headers=headers_a)
         assert signed_pdf.status_code == 200
@@ -482,3 +484,347 @@ def test_live_supabase_private_storage_roundtrip() -> None:
         assert ttl == 60
     finally:
         backend.delete_object(obj_path)
+
+
+
+def test_production_storage_fails_closed_without_supabase(tmp_path: Path, monkeypatch) -> None:
+    from backend.storage import StorageNotConfiguredError, create_storage_backend
+
+    monkeypatch.delenv("RETINAGUARD_STORAGE_BACKEND", raising=False)
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
+
+    # 1. Production with no Supabase credentials -> fails closed
+    with pytest.raises(StorageNotConfiguredError):
+        create_storage_backend(env="production", signing_secret=TEST_JWT_SECRET)
+
+    # 2. Production explicitly configured for local storage -> fails closed
+    monkeypatch.setenv("RETINAGUARD_STORAGE_BACKEND", "local")
+    with pytest.raises(StorageNotConfiguredError):
+        create_storage_backend(env="production", signing_secret=TEST_JWT_SECRET)
+
+    # 3. Production with incomplete or non-HTTPS Supabase credentials -> fails closed
+    monkeypatch.delenv("RETINAGUARD_STORAGE_BACKEND", raising=False)
+    monkeypatch.setenv("SUPABASE_URL", "https://prod.supabase.co")
+    with pytest.raises(StorageNotConfiguredError):
+        create_storage_backend(env="production", signing_secret=TEST_JWT_SECRET)
+
+    monkeypatch.setenv("SUPABASE_URL", "http://insecure.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "test-key")
+    with pytest.raises(StorageNotConfiguredError):
+        create_storage_backend(env="production", signing_secret=TEST_JWT_SECRET)
+
+    # 4. Valid production HTTPS Supabase configuration succeeds
+    monkeypatch.setenv("SUPABASE_URL", "https://prod.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "test-key")
+    prod_backend = create_storage_backend(env="production", signing_secret=TEST_JWT_SECRET)
+    assert isinstance(prod_backend, SupabaseStorageBackend)
+
+    # 5. Development local storage remains functional
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
+    dev_backend = create_storage_backend(
+        env="development",
+        signing_secret=TEST_JWT_SECRET,
+        local_root_dir=tmp_path / "dev_storage",
+    )
+    assert isinstance(dev_backend, LocalPrivateStorageBackend)
+
+
+def test_exact_artifact_ownership_and_confused_deputy_prevention(tmp_path: Path) -> None:
+    from backend.storage import validate_screening_artifact_path
+
+    # Unit checks on centralized validator
+    valid_orig = "hospitals/h1/patients/p1/screenings/s1/original.png"
+    valid_cam = "hospitals/h1/patients/p1/screenings/s1/gradcam.png"
+    valid_rep = "hospitals/h1/patients/p1/screenings/s1/report/abcd1234efgh.pdf"
+
+    assert (
+        validate_screening_artifact_path(
+            valid_orig,
+            expected_hospital_id="h1",
+            expected_patient_id="p1",
+            expected_screening_id="s1",
+            artifact_kind="original",
+        )
+        == valid_orig
+    )
+    assert (
+        validate_screening_artifact_path(
+            valid_cam,
+            expected_hospital_id="h1",
+            expected_patient_id="p1",
+            expected_screening_id="s1",
+            artifact_kind="gradcam",
+        )
+        == valid_cam
+    )
+    assert (
+        validate_screening_artifact_path(
+            valid_rep,
+            expected_hospital_id="h1",
+            expected_patient_id="p1",
+            expected_screening_id="s1",
+            artifact_kind="report",
+        )
+        == valid_rep
+    )
+
+    # Reject wrong hospital, wrong patient, wrong screening, and wrong artifact kind
+    invalid_cases = [
+        ("hospitals/h2/patients/p1/screenings/s1/gradcam.png", "gradcam"),
+        ("hospitals/h1/patients/p2/screenings/s1/gradcam.png", "gradcam"),
+        ("hospitals/h1/patients/p1/screenings/s2/gradcam.png", "gradcam"),
+        ("hospitals/h1/patients/p1/screenings/s1/original.png", "gradcam"),
+        ("hospitals/h1/patients/p1/screenings/s1/gradcam.png", "report"),
+        ("hospitals/h1/patients/p1/screenings/s1/report/abcd1234.pdf", "original"),
+    ]
+    for bad_path, kind in invalid_cases:
+        with pytest.raises(StoragePathError):
+            validate_screening_artifact_path(
+                bad_path,
+                expected_hospital_id="h1",
+                expected_patient_id="p1",
+                expected_screening_id="s1",
+                artifact_kind=kind,
+            )
+
+    # End-to-end confused deputy check: even if DB row is tampered to point to another screening
+    # in the same hospital, GET /screenings/{A}/artifacts/gradcam returns 403
+    app, db_url, _ = _create_stepc_app(tmp_path)
+    png_bytes = _make_synthetic_png()
+    with TestClient(app) as client:
+        hosp_id, _ = bootstrap_first_hospital_admin(
+            hospital_code="RG-CLINIC",
+            hospital_name="Hospital Alpha",
+            login_id="ADMIN-CD",
+            full_name="Admin CD",
+            password="AdminCdPass#2026!",
+            database_url=db_url,
+        )
+        token = _login_bearer(
+            client, hospital_id="ADMIN-CD", password="AdminCdPass#2026!", hospital_code="RG-CLINIC"
+        )
+        headers = {"Authorization": f"Bearer {token}"}
+        pat = client.post(
+            "/patients",
+            headers=headers,
+            json={"hospital_patient_id": "MRN-CD-1", "full_name": "Patient CD"},
+        ).json()
+
+        sc_a = client.post(
+            "/predict",
+            params={"patient_id": pat["id"], "include_gradcam": "true"},
+            headers=headers,
+            files={"file": ("a.png", png_bytes, "image/png")},
+        ).json()["screening_record_id"]
+        sc_b = client.post(
+            "/predict",
+            params={"patient_id": pat["id"], "include_gradcam": "true"},
+            headers=headers,
+            files={"file": ("b.png", png_bytes, "image/png")},
+        ).json()["screening_record_id"]
+
+        # Tamper sc_a.gradcam_storage_ref in DB to point to sc_b's gradcam
+        engine = create_db_engine(db_url)
+        with create_session_factory(engine)() as db:
+            row_a = db.get(ScreeningRecord, sc_a)
+            assert row_a is not None
+            row_a.gradcam_storage_ref = (
+                f"hospitals/{hosp_id}/patients/{pat['id']}/screenings/{sc_b}/gradcam.png"
+            )
+            db.commit()
+        engine.dispose()
+
+        assert client.get(f"/screenings/{sc_a}/artifacts/gradcam", headers=headers).status_code == 403
+
+
+def test_versioned_pdf_replacement_rollback_and_sanitized_cleanup_logging(
+    tmp_path: Path,
+    monkeypatch,
+    caplog,
+) -> None:
+    import logging
+    from sqlalchemy.orm import Session
+
+    app, db_url, storage_dir = _create_stepc_app(tmp_path)
+    png_bytes = _make_synthetic_png()
+    pdf_v1 = b"%PDF-1.4\n%version-1\n%%EOF\n"
+    pdf_v2 = b"%PDF-1.4\n%version-2\n%%EOF\n"
+    pdf_v3 = b"%PDF-1.4\n%version-3\n%%EOF\n"
+
+    with TestClient(app) as client:
+        bootstrap_first_hospital_admin(
+            hospital_code="RG-CLINIC",
+            hospital_name="Hospital Alpha",
+            login_id="ADMIN-REP",
+            full_name="Admin Rep",
+            password="AdminRepPass#2026!",
+            database_url=db_url,
+        )
+        token = _login_bearer(
+            client, hospital_id="ADMIN-REP", password="AdminRepPass#2026!", hospital_code="RG-CLINIC"
+        )
+        headers = {"Authorization": f"Bearer {token}"}
+        pat = client.post(
+            "/patients",
+            headers=headers,
+            json={"hospital_patient_id": "MRN-REP-1", "full_name": "Report Patient"},
+        ).json()
+        sc_id = client.post(
+            "/predict",
+            params={"patient_id": pat["id"], "include_gradcam": "true"},
+            headers=headers,
+            files={"file": ("eye.png", png_bytes, "image/png")},
+        ).json()["screening_record_id"]
+
+        # Missing Content-Type rejected (400)
+        assert (
+            client.post(
+                f"/screenings/{sc_id}/report",
+                headers=headers,
+                files={"file": ("report.pdf", pdf_v1, "")},
+            ).status_code
+            == 400
+        )
+
+        # 1. First report upload succeeds
+        up1 = client.post(
+            f"/screenings/{sc_id}/report",
+            headers=headers,
+            files={"file": ("report.pdf", pdf_v1, "application/pdf")},
+        )
+        assert up1.status_code == 200
+        ref1 = up1.json()["report_storage_ref"]
+        assert "/report/" in ref1
+
+        # 2. Replacement upload fails in storage -> v1 stays intact
+        orig_upload = app.state.storage.upload_bytes
+
+        def _fail_upload(*args, **kwargs):
+            raise StorageError("Simulated storage outage")
+
+        monkeypatch.setattr(app.state.storage, "upload_bytes", _fail_upload)
+        assert (
+            client.post(
+                f"/screenings/{sc_id}/report",
+                headers=headers,
+                files={"file": ("report.pdf", pdf_v2, "application/pdf")},
+            ).status_code
+            == 500
+        )
+        monkeypatch.setattr(app.state.storage, "upload_bytes", orig_upload)
+        dl1 = client.get(f"/screenings/{sc_id}/artifacts/report/content", headers=headers)
+        assert dl1.status_code == 200
+        assert dl1.content == pdf_v1
+
+        # 3. Replacement DB commit fails -> v2 cleaned up, v1 remains intact and downloadable
+        orig_commit = Session.commit
+
+        def _fail_commit(self):
+            raise RuntimeError("Simulated DB commit error")
+
+        monkeypatch.setattr(Session, "commit", _fail_commit)
+        r_db_fail = client.post(
+            f"/screenings/{sc_id}/report",
+            headers=headers,
+            files={"file": ("report.pdf", pdf_v2, "application/pdf")},
+        )
+        assert r_db_fail.status_code == 500
+        monkeypatch.setattr(Session, "commit", orig_commit)
+
+        dl_still_v1 = client.get(f"/screenings/{sc_id}/artifacts/report/content", headers=headers)
+        assert dl_still_v1.status_code == 200
+        assert dl_still_v1.content == pdf_v1
+
+        # 4. Replacement succeeds even if best-effort cleanup of old v1 fails (logged safely)
+        def _fail_delete(object_path: str):
+            raise RuntimeError("Simulated delete error")
+
+        monkeypatch.setattr(app.state.storage, "delete_object", _fail_delete)
+        with caplog.at_level(logging.WARNING, logger="retinaguard.storage"):
+            up3 = client.post(
+                f"/screenings/{sc_id}/report",
+                headers=headers,
+                files={"file": ("report.pdf", pdf_v3, "application/pdf")},
+            )
+        assert up3.status_code == 200
+        ref3 = up3.json()["report_storage_ref"]
+        assert ref3 != ref1
+        assert any("cleanup failed" in rec.message.lower() for rec in caplog.records)
+        # Ensure sensitive path/patient ID is NOT logged
+        assert all(pat["id"] not in rec.message for rec in caplog.records)
+
+        dl3 = client.get(f"/screenings/{sc_id}/artifacts/report/content", headers=headers)
+        assert dl3.status_code == 200
+        assert dl3.content == pdf_v3
+
+
+def test_supabase_httpx_error_normalization_and_domain_separated_signed_tokens(
+    tmp_path: Path,
+) -> None:
+    import base64
+    import hashlib
+    import hmac
+    import time
+    from backend.storage import derive_local_storage_signing_key
+
+    # 1. Domain-separated key differs from raw JWT secret
+    derived = derive_local_storage_signing_key(TEST_JWT_SECRET)
+    assert derived != TEST_JWT_SECRET.encode("utf-8")
+
+    # 2. Expired token and raw-JWT-signed token both rejected with 403
+    app, db_url, storage_dir = _create_stepc_app(tmp_path)
+    png_bytes = _make_synthetic_png()
+    with TestClient(app) as client:
+        storage: LocalPrivateStorageBackend = app.state.storage
+        obj_a = "hospitals/h1/patients/p1/screenings/s1/original.png"
+        obj_b = "hospitals/h1/patients/p1/screenings/s2/original.png"
+        storage.upload_bytes(obj_a, png_bytes, "image/png")
+        storage.upload_bytes(obj_b, b"other-bytes", "image/png")
+
+        # Valid token succeeds and returns only obj_a
+        tok_a, _ = storage.create_signed_token(obj_a, expires_in_seconds=60)
+        ok_resp = client.get(f"/storage/signed?token={tok_a}")
+        assert ok_resp.status_code == 200
+        assert ok_resp.content == png_bytes
+
+        # Expired token -> 403
+        exp_payload = json.dumps({"p": obj_a, "exp": int(time.time()) - 10}, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        exp_b64 = base64.urlsafe_b64encode(exp_payload).decode("ascii").rstrip("=")
+        exp_sig = hmac.new(derived, exp_b64.encode("ascii"), hashlib.sha256).hexdigest()
+        assert client.get(f"/storage/signed?token={exp_b64}.{exp_sig}").status_code == 403
+
+        # Token signed with raw JWT secret (instead of domain-separated key) -> 403
+        raw_payload = json.dumps({"p": obj_a, "exp": int(time.time()) + 60}, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        raw_b64 = base64.urlsafe_b64encode(raw_payload).decode("ascii").rstrip("=")
+        raw_sig = hmac.new(TEST_JWT_SECRET.encode("utf-8"), raw_b64.encode("ascii"), hashlib.sha256).hexdigest()
+        assert client.get(f"/storage/signed?token={raw_b64}.{raw_sig}").status_code == 403
+
+    # 3. SupabaseStorageBackend normalizes timeout, connect error, non-JSON, malformed JSON, HTTP 500
+    def _timeout_handler(req: httpx.Request):
+        raise httpx.ReadTimeout("timed out")
+
+    def _connect_handler(req: httpx.Request):
+        raise httpx.ConnectError("connection refused")
+
+    def _non_json_handler(req: httpx.Request):
+        return httpx.Response(200, content=b"<html>bad gateway</html>", headers={"Content-Type": "text/html"})
+
+    def _bad_structure_handler(req: httpx.Request):
+        return httpx.Response(200, json=["unexpected-list"])
+
+    def _http500_handler(req: httpx.Request):
+        return httpx.Response(500, json={"error": "internal"})
+
+    for handler in (_timeout_handler, _connect_handler, _non_json_handler, _bad_structure_handler, _http500_handler):
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        sb = SupabaseStorageBackend(
+            supabase_url="https://example.supabase.co",
+            service_role_key="test-key",
+            bucket="retinaguard-private",
+            http_client=client,
+        )
+        with pytest.raises(StorageError):
+            sb.create_signed_url("hospitals/h1/patients/p1/screenings/s1/original.png")
+        client.close()

@@ -314,7 +314,7 @@ def test_screening_persistence_predict_integration_and_hospital_isolation(tmp_pa
         )
         assert not rec["gradcam_storage_ref"].startswith("data:")  # no raw image binary stored
 
-        # Reject public URLs and base64 data URIs in storage_ref fields
+        # Client-supplied storage refs are rejected (422) because storage refs are server-managed
         bad_url = client.patch(
             f"/screenings/{screening_id}",
             headers=headers_a,
@@ -328,14 +328,13 @@ def test_screening_persistence_predict_integration_and_hospital_isolation(tmp_pa
         )
         assert bad_data_uri.status_code == 422
 
-        # Accept valid private storage path reference and clinician review update
+        # Accept clinician note and clinician review update
         patched = client.patch(
             f"/screenings/{screening_id}",
             headers=headers_a,
             json={
                 "doctor_note": "Recommend follow-up dilated fundus exam.",
                 "clinician_reviewed": True,
-                "gradcam_storage_ref": f"hospitals/{hosp_a_id}/screenings/{screening_id}/gradcam.png",
             },
         )
         assert patched.status_code == 200
@@ -528,32 +527,24 @@ def test_schema_extra_forbid_prediction_consistency_and_review_state_guards(
             == 422
         )
 
-        # 4. Private storage ref validation: traversal, encoded traversal, cross-hospital prefix
-        bad_refs = [
-            f"hospitals/{hosp_a_id}/../other/gradcam.png",
-            f"hospitals/{hosp_a_id}/%2e%2e/other/gradcam.png",
-            f"/hospitals/{hosp_a_id}/screenings/s1/gradcam.png",
-            f"hospitals\\{hosp_a_id}\\screenings\\s1\\gradcam.png",
-            "hospitals/other-hospital-uuid/screenings/s1/gradcam.png",
-            "https://evil.example/img.png",
-            "data:image/png;base64,AAAA",
-        ]
-        for ref in bad_refs:
-            r = client.post(
+        # 4. Client-supplied storage refs rejected with 422 (server-managed only)
+        assert (
+            client.post(
                 "/screenings",
                 headers=headers,
-                json={**base_payload, "gradcam_storage_ref": ref},
-            )
-            assert r.status_code == 422, f"Expected 422 for ref={ref}, got {r.status_code}"
+                json={
+                    **base_payload,
+                    "gradcam_storage_ref": f"hospitals/{hosp_a_id}/patients/{pat['id']}/screenings/s1/gradcam.png",
+                },
+            ).status_code
+            == 422
+        )
 
         # Valid screening creation succeeds
         created = client.post(
             "/screenings",
             headers=headers,
-            json={
-                **base_payload,
-                "gradcam_storage_ref": f"hospitals/{hosp_a_id}/screenings/s1/gradcam.png",
-            },
+            json=base_payload,
         )
         assert created.status_code == 201, created.text
         sc_id = created.json()["id"]
