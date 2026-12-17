@@ -2,9 +2,19 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+CANONICAL_DR_GRADE_LABELS: dict[int, str] = {
+    0: "No DR",
+    1: "Mild",
+    2: "Moderate",
+    3: "Severe",
+    4: "Proliferative DR",
+}
+PROBABILITY_SUM_TOLERANCE = 1e-2
 
 
 class HealthResponse(BaseModel):
@@ -125,6 +135,8 @@ class DoctorStatusActionResponse(BaseModel):
 
 
 class PatientCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     hospital_patient_id: str = Field(..., min_length=1, max_length=128)
     full_name: str = Field(..., min_length=2, max_length=200)
     age: Optional[int] = Field(default=None, ge=1, le=120)
@@ -132,6 +144,8 @@ class PatientCreateRequest(BaseModel):
 
 
 class PatientUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     hospital_patient_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
     full_name: Optional[str] = Field(default=None, min_length=2, max_length=200)
     age: Optional[int] = Field(default=None, ge=1, le=120)
@@ -152,6 +166,8 @@ class PatientResponse(BaseModel):
 
 
 class ScreeningCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     patient_id: str = Field(..., min_length=1, max_length=36)
     eye: str = Field(default="Right Eye (OD)", max_length=32)
     predicted_grade: int = Field(..., ge=0, le=4)
@@ -170,8 +186,54 @@ class ScreeningCreateRequest(BaseModel):
     original_filename: Optional[str] = Field(default=None, max_length=255)
     doctor_note: str = Field(default="", max_length=4000)
 
+    @model_validator(mode="after")
+    def validate_prediction_consistency(self) -> "ScreeningCreateRequest":
+        expected_label = CANONICAL_DR_GRADE_LABELS[self.predicted_grade]
+        if self.predicted_label.strip() != expected_label:
+            raise ValueError(
+                f"predicted_label '{self.predicted_label}' does not match canonical label "
+                f"'{expected_label}' for grade {self.predicted_grade}."
+            )
+
+        if not math.isfinite(self.confidence):
+            raise ValueError("confidence must be a finite number between 0 and 1.")
+
+        seen_grades: dict[int, float] = {}
+        total_prob = 0.0
+        for item in self.probabilities:
+            if not math.isfinite(item.probability):
+                raise ValueError("All class probabilities must be finite numbers.")
+            if item.grade in seen_grades:
+                raise ValueError(f"Duplicate grade {item.grade} in probabilities.")
+            canonical = CANONICAL_DR_GRADE_LABELS[item.grade]
+            if item.label.strip() != canonical:
+                raise ValueError(
+                    f"Probability label '{item.label}' does not match canonical label "
+                    f"'{canonical}' for grade {item.grade}."
+                )
+            seen_grades[item.grade] = item.probability
+            total_prob += item.probability
+
+        if set(seen_grades.keys()) != {0, 1, 2, 3, 4}:
+            raise ValueError("probabilities must contain distinct entries for grades 0, 1, 2, 3, and 4.")
+
+        if abs(total_prob - 1.0) > PROBABILITY_SUM_TOLERANCE:
+            raise ValueError(
+                f"probabilities must sum to 1.0 within ±{PROBABILITY_SUM_TOLERANCE} (got {total_prob:.4f})."
+            )
+
+        predicted_prob = seen_grades[self.predicted_grade]
+        if abs(self.confidence - predicted_prob) > PROBABILITY_SUM_TOLERANCE:
+            raise ValueError(
+                f"confidence ({self.confidence:.4f}) must match the predicted grade probability "
+                f"({predicted_prob:.4f}) within ±{PROBABILITY_SUM_TOLERANCE}."
+            )
+        return self
+
 
 class ScreeningUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     doctor_note: Optional[str] = Field(default=None, max_length=4000)
     clinician_reviewed: Optional[bool] = None
     status: Optional[str] = Field(default=None, max_length=32)

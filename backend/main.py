@@ -230,18 +230,25 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(
-                status_code=500, detail=f"Inference failed unexpectedly: {exc}"
+                status_code=500, detail="Inference failed unexpectedly."
             ) from exc
 
         if linked_patient is not None and authenticated_doctor is not None:
-            saved_record = create_screening_from_prediction(
-                db,
-                doctor=authenticated_doctor,
-                patient=linked_patient,
-                prediction_result=result,
-                eye=validated_eye,
-                original_filename=file.filename,
-            )
+            try:
+                saved_record = create_screening_from_prediction(
+                    db,
+                    doctor=authenticated_doctor,
+                    patient=linked_patient,
+                    prediction_result=result,
+                    eye=validated_eye,
+                    original_filename=file.filename,
+                )
+            except Exception as exc:
+                db.rollback()
+                raise HTTPException(
+                    status_code=500,
+                    detail="Failed to persist screening record.",
+                ) from exc
             result = {
                 **result,
                 "screening_record_id": saved_record.id,

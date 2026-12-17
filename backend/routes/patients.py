@@ -8,6 +8,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.auth import get_current_doctor
@@ -29,7 +30,7 @@ def _validate_patient_id_value(raw: str) -> str:
     cleaned = raw.strip()
     if not cleaned or not PATIENT_ID_PATTERN.match(cleaned):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Invalid hospital_patient_id format.",
         )
     return cleaned
@@ -41,7 +42,7 @@ def _validate_sex_value(raw: Optional[str]) -> Optional[str]:
     cleaned = raw.strip()
     if cleaned not in VALID_PATIENT_SEXES:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Invalid sex value. Allowed values: {', '.join(VALID_PATIENT_SEXES)}.",
         )
     return cleaned
@@ -89,7 +90,7 @@ def register_patient(
     cleaned_name = payload.full_name.strip()
     if len(cleaned_name) < 2:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Patient full_name must be at least 2 characters.",
         )
     cleaned_sex = _validate_sex_value(payload.sex)
@@ -115,7 +116,14 @@ def register_patient(
         sex=cleaned_sex,
     )
     db.add(patient)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A patient with this Patient ID already exists in your hospital.",
+        ) from exc
     db.refresh(patient)
     return _to_patient_response(patient, screening_count=0)
 
@@ -123,6 +131,7 @@ def register_patient(
 @router.get("", response_model=list[PatientResponse])
 def list_patients(
     q: Optional[str] = Query(default=None, max_length=128),
+    exact_mrn: Optional[str] = Query(default=None, max_length=128),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     doctor: Doctor = Depends(get_current_doctor),
@@ -130,7 +139,9 @@ def list_patients(
 ) -> list[PatientResponse]:
     """List and search patients belonging strictly to the authenticated doctor's hospital."""
     stmt = select(Patient).where(Patient.hospital_id == doctor.hospital_id)
-    if q and q.strip():
+    if exact_mrn and exact_mrn.strip():
+        stmt = stmt.where(Patient.hospital_patient_id == exact_mrn.strip())
+    elif q and q.strip():
         pattern = f"%{q.strip()}%"
         stmt = stmt.where(
             or_(
@@ -222,7 +233,14 @@ def update_patient(
         patient.sex = _validate_sex_value(payload.sex)
 
     patient.updated_at = datetime.now(timezone.utc)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Another patient with this Patient ID already exists in your hospital.",
+        ) from exc
     db.refresh(patient)
 
     count = db.execute(

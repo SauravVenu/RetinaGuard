@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import posixpath
+import re
 from typing import Any, Optional
+from urllib.parse import unquote
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.auth import get_current_doctor
@@ -28,18 +32,43 @@ from backend.schemas import (
 
 router = APIRouter(prefix="/screenings", tags=["screenings"])
 
+MAX_REFERENCE_ID_RETRIES = 5
+SAFE_STORAGE_PATH_PATTERN = re.compile(r"^[A-Za-z0-9._/-]+$")
+
 
 def generate_screening_reference() -> str:
     now = datetime.now(timezone.utc)
-    suffix = uuid.uuid4().hex[:6].upper()
+    suffix = uuid.uuid4().hex[:12].upper()
     return f"RG-{now.strftime('%Y%m%d')}-{suffix}"
+
+
+def _is_reference_id_collision(exc: IntegrityError) -> bool:
+    msg = str(getattr(exc, "orig", exc)).lower()
+    return "reference_id" in msg or "ix_screening_records_reference_id" in msg
+
+
+def _commit_screening_with_reference_retry(db: Session, record: ScreeningRecord) -> ScreeningRecord:
+    """Commit a ScreeningRecord with bounded retry on reference_id uniqueness collisions."""
+    for attempt in range(MAX_REFERENCE_ID_RETRIES):
+        try:
+            db.add(record)
+            db.commit()
+            db.refresh(record)
+            return record
+        except IntegrityError as exc:
+            db.rollback()
+            if _is_reference_id_collision(exc) and attempt < MAX_REFERENCE_ID_RETRIES - 1:
+                record.reference_id = generate_screening_reference()
+                continue
+            raise
+    raise RuntimeError("Exhausted screening reference_id retry attempts.")
 
 
 def validate_eye_value(raw: str) -> str:
     cleaned = raw.strip()
     if cleaned not in VALID_EYE_OPTIONS:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Invalid eye value. Allowed values: {', '.join(VALID_EYE_OPTIONS)}.",
         )
     return cleaned
@@ -49,24 +78,60 @@ def validate_status_value(raw: str) -> str:
     cleaned = raw.strip()
     if cleaned not in VALID_SCREENING_STATUSES:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Invalid screening status. Allowed values: {', '.join(VALID_SCREENING_STATUSES)}.",
         )
     return cleaned
 
 
-def validate_private_storage_ref(raw: Optional[str], field_name: str) -> Optional[str]:
-    """Allow private bucket path references only; prohibit public URLs and raw base64 data URIs."""
+def validate_private_storage_ref(
+    raw: Optional[str],
+    field_name: str,
+    *,
+    expected_hospital_id: str,
+) -> Optional[str]:
+    """Allow strictly normalized relative storage paths under hospitals/{expected_hospital_id}/."""
     if raw is None or not raw.strip():
         return None
     cleaned = raw.strip()
-    lower = cleaned.lower()
-    if lower.startswith(("http://", "https://", "data:", "blob:")):
+    decoded_once = unquote(cleaned)
+    decoded_twice = unquote(decoded_once)
+
+    for candidate in (cleaned, decoded_once, decoded_twice):
+        lower = candidate.lower()
+        if (
+            "://" in lower
+            or lower.startswith(("http:", "https:", "data:", "blob:", "file:", "javascript:"))
+            or "\\" in candidate
+            or "\x00" in candidate
+            or candidate.startswith("/")
+            or "//" in candidate
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"{field_name} must be a relative private storage path under your hospital namespace.",
+            )
+        segments = candidate.split("/")
+        if any(seg in ("", ".", "..") for seg in segments):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"{field_name} contains invalid or traversal path segments.",
+            )
+
+    if not SAFE_STORAGE_PATH_PATTERN.match(cleaned):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"{field_name} must be a private storage path reference, not a public URL or inline binary.",
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"{field_name} contains disallowed characters.",
         )
-    return cleaned
+
+    normalized = posixpath.normpath(cleaned)
+    expected_prefix = f"hospitals/{expected_hospital_id}/"
+    if not normalized.startswith(expected_prefix) or len(normalized) <= len(expected_prefix):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"{field_name} must reside under the authenticated hospital's private namespace.",
+        )
+    return normalized
 
 
 def serialize_screening_record(
@@ -150,10 +215,7 @@ def create_screening_from_prediction(
         doctor_note="",
         clinician_reviewed=False,
     )
-    db.add(record)
-    db.commit()
-    db.refresh(record)
-    return record
+    return _commit_screening_with_reference_retry(db, record)
 
 
 @router.post("", response_model=ScreeningRecordResponse, status_code=status.HTTP_201_CREATED)
@@ -177,8 +239,16 @@ def create_screening_record(
 
     cleaned_eye = validate_eye_value(payload.eye)
     cleaned_status = validate_status_value(payload.status)
-    gradcam_ref = validate_private_storage_ref(payload.gradcam_storage_ref, "gradcam_storage_ref")
-    report_ref = validate_private_storage_ref(payload.report_storage_ref, "report_storage_ref")
+    gradcam_ref = validate_private_storage_ref(
+        payload.gradcam_storage_ref,
+        "gradcam_storage_ref",
+        expected_hospital_id=doctor.hospital_id,
+    )
+    report_ref = validate_private_storage_ref(
+        payload.report_storage_ref,
+        "report_storage_ref",
+        expected_hospital_id=doctor.hospital_id,
+    )
 
     record = ScreeningRecord(
         reference_id=generate_screening_reference(),
@@ -204,10 +274,14 @@ def create_screening_record(
         clinician_reviewed=(cleaned_status == "reviewed"),
         clinician_reviewed_at=(datetime.now(timezone.utc) if cleaned_status == "reviewed" else None),
     )
-    db.add(record)
-    db.commit()
-    db.refresh(record)
-    return serialize_screening_record(record, patient=patient, doctor_name=doctor.full_name)
+    try:
+        saved = _commit_screening_with_reference_retry(db, record)
+    except IntegrityError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Screening record could not be saved due to a data integrity conflict.",
+        ) from exc
+    return serialize_screening_record(saved, patient=patient, doctor_name=doctor.full_name)
 
 
 @router.get("", response_model=list[ScreeningRecordResponse])
@@ -314,32 +388,67 @@ def update_screening_record(
         )
     rec, patient = row
 
+    requested_status = validate_status_value(payload.status) if payload.status is not None else None
+    requested_reviewed = payload.clinician_reviewed
+
+    # Reject contradictory clinician_reviewed + status combinations
+    if requested_reviewed is False and requested_status == "reviewed":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Contradictory update: status cannot be 'reviewed' when clinician_reviewed is false.",
+        )
+    if requested_reviewed is True and requested_status == "completed":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Contradictory update: status cannot be 'completed' when clinician_reviewed is true.",
+        )
+
     if payload.doctor_note is not None:
         rec.doctor_note = payload.doctor_note.strip()
 
-    if payload.clinician_reviewed is not None:
-        rec.clinician_reviewed = payload.clinician_reviewed
-        rec.clinician_reviewed_at = datetime.now(timezone.utc) if payload.clinician_reviewed else None
-        if payload.clinician_reviewed and rec.status == "completed":
+    now = datetime.now(timezone.utc)
+    if requested_reviewed is not None:
+        rec.clinician_reviewed = requested_reviewed
+        rec.clinician_reviewed_at = now if requested_reviewed else None
+        if requested_status is not None:
+            rec.status = requested_status
+        elif requested_reviewed and rec.status == "completed":
             rec.status = "reviewed"
-        elif not payload.clinician_reviewed and rec.status == "reviewed":
+        elif not requested_reviewed and rec.status == "reviewed":
             rec.status = "completed"
-
-    if payload.status is not None:
-        rec.status = validate_status_value(payload.status)
+    elif requested_status is not None:
+        rec.status = requested_status
+        if requested_status == "reviewed":
+            rec.clinician_reviewed = True
+            if rec.clinician_reviewed_at is None:
+                rec.clinician_reviewed_at = now
+        elif requested_status == "completed":
+            rec.clinician_reviewed = False
+            rec.clinician_reviewed_at = None
 
     if "gradcam_storage_ref" in payload.model_fields_set:
         rec.gradcam_storage_ref = validate_private_storage_ref(
-            payload.gradcam_storage_ref, "gradcam_storage_ref"
+            payload.gradcam_storage_ref,
+            "gradcam_storage_ref",
+            expected_hospital_id=doctor.hospital_id,
         )
 
     if "report_storage_ref" in payload.model_fields_set:
         rec.report_storage_ref = validate_private_storage_ref(
-            payload.report_storage_ref, "report_storage_ref"
+            payload.report_storage_ref,
+            "report_storage_ref",
+            expected_hospital_id=doctor.hospital_id,
         )
 
-    rec.updated_at = datetime.now(timezone.utc)
-    db.commit()
+    rec.updated_at = now
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Screening record update failed due to a data integrity conflict.",
+        ) from exc
     db.refresh(rec)
 
     doc = db.get(Doctor, rec.doctor_id) if rec.doctor_id else None
