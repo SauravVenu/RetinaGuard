@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import os
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -25,7 +27,7 @@ from backend.auth import (
     verify_password,
 )
 from backend.db import get_db
-from backend.models import Doctor, Hospital
+from backend.models import Doctor, Hospital, VALID_DOCTOR_STATUSES
 from backend.schemas import (
     DoctorLoginRequest,
     DoctorProfileResponse,
@@ -161,6 +163,11 @@ def login_doctor(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Your account is pending hospital administrator approval.",
         )
+    if doctor.status == "rejected":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account application was not approved. Contact your hospital administrator.",
+        )
     if doctor.status == "disabled":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -227,17 +234,23 @@ def get_authenticated_profile(
 
 @router.get("/admin/doctors", response_model=list[DoctorProfileResponse])
 def list_hospital_doctors(
+    status_filter: Optional[str] = Query(default=None, alias="status", max_length=32),
     admin: Doctor = Depends(require_hospital_admin),
     db: Session = Depends(get_db),
 ) -> list[DoctorProfileResponse]:
     """List doctor accounts strictly scoped to the authenticated admin's hospital."""
     hospital = db.get(Hospital, admin.hospital_id)
     assert hospital is not None
-    doctors = db.execute(
-        select(Doctor)
-        .where(Doctor.hospital_id == admin.hospital_id)
-        .order_by(Doctor.created_at.desc())
-    ).scalars().all()
+    stmt = select(Doctor).where(Doctor.hospital_id == admin.hospital_id)
+    if status_filter and status_filter.strip():
+        cleaned_status = status_filter.strip().lower()
+        if cleaned_status not in VALID_DOCTOR_STATUSES:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Invalid status filter. Allowed values: {', '.join(VALID_DOCTOR_STATUSES)}.",
+            )
+        stmt = stmt.where(Doctor.status == cleaned_status)
+    doctors = db.execute(stmt.order_by(Doctor.created_at.desc())).scalars().all()
     return [_to_doctor_profile(doc, hospital) for doc in doctors]
 
 
@@ -251,6 +264,12 @@ def approve_doctor_account(
     db: Session = Depends(get_db),
 ) -> DoctorStatusActionResponse:
     """Approve a pending doctor account strictly within the admin's own hospital."""
+    if doctor_id == admin.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Administrators cannot approve their own account.",
+        )
+
     target = db.execute(
         select(Doctor).where(
             Doctor.id == doctor_id,
@@ -261,6 +280,11 @@ def approve_doctor_account(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Doctor account not found in your hospital.",
+        )
+    if target.status != "pending":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot approve doctor account from status '{target.status}'. Only pending accounts can be approved.",
         )
 
     target.status = "active"
@@ -278,6 +302,53 @@ def approve_doctor_account(
 
 
 @router.post(
+    "/admin/doctors/{doctor_id}/reject",
+    response_model=DoctorStatusActionResponse,
+)
+def reject_doctor_account(
+    doctor_id: str,
+    admin: Doctor = Depends(require_hospital_admin),
+    db: Session = Depends(get_db),
+) -> DoctorStatusActionResponse:
+    """Reject a pending doctor account strictly within the admin's own hospital."""
+    if doctor_id == admin.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Administrators cannot reject their own account.",
+        )
+
+    target = db.execute(
+        select(Doctor).where(
+            Doctor.id == doctor_id,
+            Doctor.hospital_id == admin.hospital_id,
+        )
+    ).scalar_one_or_none()
+    if target is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Doctor account not found in your hospital.",
+        )
+    if target.status != "pending":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot reject doctor account from status '{target.status}'. Only pending accounts can be rejected.",
+        )
+
+    target.status = "rejected"
+    target.approved_by_doctor_id = admin.id
+    target.approved_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(target)
+
+    hospital = db.get(Hospital, admin.hospital_id)
+    assert hospital is not None
+    return DoctorStatusActionResponse(
+        message="Doctor account rejected.",
+        doctor=_to_doctor_profile(target, hospital),
+    )
+
+
+@router.post(
     "/admin/doctors/{doctor_id}/disable",
     response_model=DoctorStatusActionResponse,
 )
@@ -286,7 +357,7 @@ def disable_doctor_account(
     admin: Doctor = Depends(require_hospital_admin),
     db: Session = Depends(get_db),
 ) -> DoctorStatusActionResponse:
-    """Disable a doctor account strictly within the admin's own hospital."""
+    """Disable an active doctor account strictly within the admin's own hospital."""
     if doctor_id == admin.id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -303,6 +374,11 @@ def disable_doctor_account(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Doctor account not found in your hospital.",
+        )
+    if target.status != "active":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot disable doctor account from status '{target.status}'. Only active accounts can be disabled.",
         )
 
     target.status = "disabled"

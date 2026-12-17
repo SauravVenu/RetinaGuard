@@ -83,6 +83,8 @@ class PredictionResponse(BaseModel):
 
 
 class DoctorRegisterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     full_name: str = Field(..., min_length=2, max_length=200)
     hospital_id: str = Field(..., min_length=3, max_length=128)
     password: str = Field(..., min_length=8, max_length=128)
@@ -91,6 +93,8 @@ class DoctorRegisterRequest(BaseModel):
 
 
 class DoctorLoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     hospital_id: str = Field(..., min_length=2, max_length=128)
     password: str = Field(..., min_length=1, max_length=128)
     hospital_code: Optional[str] = Field(default=None, max_length=64)

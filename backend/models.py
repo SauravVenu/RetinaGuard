@@ -24,7 +24,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from backend.db import Base
 
 VALID_DOCTOR_ROLES = ("doctor", "hospital_admin")
-VALID_DOCTOR_STATUSES = ("pending", "active", "disabled")
+VALID_DOCTOR_STATUSES = ("pending", "active", "rejected", "disabled")
 VALID_PATIENT_SEXES = ("Female", "Male", "Other")
 VALID_EYE_OPTIONS = ("Right Eye (OD)", "Left Eye (OS)", "Both / Unspecified")
 VALID_SCREENING_STATUSES = ("completed", "reviewed", "archived")
@@ -78,7 +78,7 @@ class Doctor(Base):
             name="ck_doctors_valid_role",
         ),
         CheckConstraint(
-            "status IN ('pending', 'active', 'disabled')",
+            "status IN ('pending', 'active', 'rejected', 'disabled')",
             name="ck_doctors_valid_status",
         ),
         Index("ix_doctors_hospital_status", "hospital_id", "status"),

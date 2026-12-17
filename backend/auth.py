@@ -340,6 +340,11 @@ def get_current_doctor(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Account is pending hospital administrator approval.",
         )
+    if doctor.status == "rejected":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account application was not approved.",
+        )
     if doctor.status != "active":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
