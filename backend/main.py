@@ -39,6 +39,7 @@ from backend.db import (
     get_db,
     init_db_schema,
 )
+from backend.model_bootstrap import ensure_verified_checkpoint
 from backend.models import Doctor, Patient
 from backend.routes.auth import router as auth_router
 from backend.routes.patients import router as patients_router
@@ -58,11 +59,13 @@ from backend.security_middleware import (
     resolve_trust_proxy_headers,
 )
 from backend.storage import (
+    DEFAULT_STORAGE_BUCKET,
     LocalPrivateStorageBackend,
     PrivateStorageBackend,
     StorageError,
     StorageObjectNotFoundError,
     StoragePathError,
+    SupabaseStorageBackend,
     build_screening_object_path,
     create_storage_backend,
     extension_for_content_type,
@@ -93,6 +96,8 @@ def _resolve_checkpoint_path(explicit: Optional[str] = None) -> Optional[Path]:
 def create_app(
     *,
     checkpoint_path: Optional[str] = None,
+    checkpoint_sha256: Optional[str] = None,
+    checkpoint_storage_client: Optional[PrivateStorageBackend] = None,
     allow_untrained_fallback: Optional[bool] = None,
     database_url: Optional[str] = None,
     jwt_secret: Optional[str] = None,
@@ -173,8 +178,35 @@ def create_app(
                 local_root_dir=(Path(storage_dir) if storage_dir else None),
             )
         )
+        effective_ckpt_path = resolved_ckpt
+        should_bootstrap_checkpoint = (not fallback_flag) and (
+            resolved_env == "production"
+            or checkpoint_sha256 is not None
+            or bool((os.environ.get("RETINAGUARD_CHECKPOINT_SHA256") or "").strip())
+            or checkpoint_storage_client is not None
+            or (resolved_ckpt is not None and not resolved_ckpt.is_file())
+        )
+        if should_bootstrap_checkpoint:
+            configured_ckpt_bucket = (
+                os.environ.get("RETINAGUARD_CHECKPOINT_STORAGE_BUCKET")
+                or os.environ.get("SUPABASE_STORAGE_BUCKET")
+                or DEFAULT_STORAGE_BUCKET
+            ).strip()
+            effective_ckpt_client = checkpoint_storage_client
+            if (
+                effective_ckpt_client is None
+                and isinstance(app.state.storage, SupabaseStorageBackend)
+                and app.state.storage.bucket == configured_ckpt_bucket
+            ):
+                effective_ckpt_client = app.state.storage
+            effective_ckpt_path = ensure_verified_checkpoint(
+                checkpoint_path=resolved_ckpt,
+                expected_sha256=checkpoint_sha256,
+                storage_client=effective_ckpt_client,
+            )
+
         app.state.predictor = RetinaGuardPredictor(
-            checkpoint_path=resolved_ckpt,
+            checkpoint_path=effective_ckpt_path,
             preprocessing_config_path=os.environ.get(
                 "RETINAGUARD_PREPROCESSING_CONFIG", "configs/preprocessing.yaml"
             ),
