@@ -186,3 +186,37 @@ Store encrypted backups outside the repository (e.g., encrypted local volume or 
 ### Migration Recovery Considerations
 - Always take a `pg_dump` backup before running future Alembic upgrades in production.
 - Migrations `0001`–`0004` implement both `upgrade()` and `downgrade()`, and are tested offline in `tests/test_phase9_e2e_supabase.py`. If a future migration fails mid-deploy, restore from the pre-migration `pg_dump` rather than running destructive `downgrade` against live clinical data.
+
+---
+
+## 7. GitHub Actions CI & Post-Deployment Smoke Verification
+
+### Automated CI Workflow (`.github/workflows/ci.yml`)
+Runs automatically on every pull request targeting `main` and every push to `main` (read-only `contents: read` permissions, no secrets required, no deployment commands):
+1. **`backend` (`Backend Offline Test Suite (Python 3.11)`):** Installs CPU-only PyTorch + `requirements.txt` (with `pip` caching) and runs the full offline `pytest tests/ -v` suite. Live Supabase tests skip cleanly without production secrets.
+2. **`frontend` (`Frontend Typecheck & Production Build (Node 20)`):** Runs `npm ci` (with `npm` caching), `npx tsc --noEmit`, `npm run build` with a harmless dummy `BACKEND_INTERNAL_URL=https://ci-dummy-backend.invalid`, and verifies the dummy URL does not appear in `frontend/.next/static/`.
+
+### Recommended GitHub Repository Branch Protection (Configure Manually)
+In GitHub **Settings → Branches → Branch protection rules (`main`)**, require both CI status checks before merging pull requests:
+- `Backend Offline Test Suite (Python 3.11)`
+- `Frontend Typecheck & Production Build (Node 20)`
+
+### Post-Deployment Smoke Test (`scripts/smoke_test_deployment.py`)
+After deploying the Render backend and Vercel frontend, run the safe read-only/unauthenticated smoke test against the deployed HTTPS backend (never sends real patient data, never prints credentials):
+
+```bash
+python scripts/smoke_test_deployment.py --base-url https://<your-render-service>.onrender.com
+```
+
+Checks performed:
+- `GET /health`: HTTP `200`, `status="ok"`, `trained_checkpoint_loaded=true`, `checkpoint_path=null` (redacted).
+- Security headers: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Strict-Transport-Security` (HTTPS).
+- `GET /health/ready`: HTTP `200`, `database="connected"` (distinguishes `503` DB unready from network unreachability).
+- Unauthenticated `POST /predict` (tiny 4×4 synthetic PNG): rejected with HTTP `401`.
+- CORS preflight with untrusted `Origin`: not reflected or wildcarded.
+
+Exit codes: `0` (all passed), `1` (security/readiness/contract failure), `2` (backend unreachable/timeout).
+
+### CI & Smoke-Test Limitations
+- GitHub Actions runs offline tests only; live Supabase RLS and private Storage tests must be executed manually against `retinaguard-dev` when changing migrations, RLS SQL, or storage code.
+- `scripts/smoke_test_deployment.py` validates public/unauthenticated perimeter security and DB readiness only; authenticated clinical flows (doctor login, approval, screening upload, PDF archive) should be verified manually with synthetic data after initial launch.
