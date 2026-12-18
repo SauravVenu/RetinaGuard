@@ -73,23 +73,21 @@ Non-secret production defaults (`RETINAGUARD_ENV=production`, `RETINAGUARD_REQUI
 
 ## 5. Memory Benchmark Results & 512 MB Assessment
 
-### Environment & Limitation
-- **Docker availability on local workstation:** Docker is **not installed** on the development Windows host, so a live Linux `--memory=512m` Docker cgroup build and OOM test could not be executed locally.
-- **Classification:** **Not conclusively tested** under Linux Docker 512 MB cgroup — **high OOM risk flagged** based on host RSS measurements below.
+### Measured Linux Docker 512 MB Benchmark (`--memory=512m --memory-swap=512m`)
+Executed on Docker Engine `29.10.2` (WSL 2 Linux container, cgroup v2, zero swap) with `retinaguard-api:phase10-bench` (`2.41 GB`, non-root user `retinaguard`), read-only bind-mounted Baseline V1 checkpoint (`38C747096AE1155287989DFD99795823E4B2EE5691CAC3C75058EA253C5FFAE6`), single-thread CPU limits, and synthetic retinal PNGs (no patient data):
 
-### Measured Local Host Process RSS (Windows, Python 3.14, CPU PyTorch, Baseline V1 Checkpoint, Single-Thread Caps)
-Measured with `OMP_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `RETINAGUARD_TORCH_NUM_THREADS=1`, `RETINAGUARD_OPENCV_NUM_THREADS=1`, synthetic fundus PNG only:
+| Stage | HTTP | `docker stats` Active Mem / 512 MiB (%) | cgroup v2 `memory.current` | cgroup v2 `memory.peak` |
+|---|---|---|---|---|
+| 1. Idle after startup + SHA-256 verify + model load | `200` | **368.7 MiB / 512 MiB (72.00%)** | 509.3 MB | 512.0 MB |
+| 2. Normal `/predict?include_gradcam=false` | `200` | **397.2 MiB / 512 MiB (77.57%)** | 508.7 MB | 512.0 MB |
+| 3. First `/predict?include_gradcam=true` | `200` | **468.1 MiB / 512 MiB (91.42%)** | 508.8 MB | 512.0 MB |
+| 4. Five sequential `/predict?include_gradcam=true` requests | `200` (5/5) | **471.2–472.3 MiB / 512 MiB (92.0%–92.2%)** | 494.0–498.0 MB | 512.0 MB |
 
-| Stage | Working Set RSS (MB) | Kernel Peak Working Set (MB) |
-|---|---|---|
-| Python baseline | 17.2 | 17.2 |
-| After FastAPI + PyTorch + Torchvision + OpenCV imports | 379.8 | 379.8 |
-| Idle after SHA-256 verification + Baseline V1 model load | 426.2 | 426.2 |
-| After 1 normal `/predict?include_gradcam=false` | 455.4 | 455.4 |
-| After 1 `/predict?include_gradcam=true` | 498.1 | **553.6** |
-| After 5 sequential `/predict?include_gradcam=true` requests | 519.0 | **568.1** |
+- **OOM-kill status:** `OOMKilled: False`, `ExitCode: 0`, flat memory plateau (zero leak across sequential Grad-CAM requests).
+- **Fail-closed check (without checkpoint/Supabase credentials):** Exited cleanly with `ExitCode: 3` (`CheckpointConfigurationError`) before loading any model.
+- **Classification:** **512 MB compatible (tight headroom — 92.2% peak utilization / ~39.7 MiB remaining).**
 
 ### Limitations & Deployment Guidance
-1. **512 MB OOM Risk:** Even on a single worker with 1 CPU thread, peak process RSS reached **553.6–568.1 MB** during Grad-CAM backward passes (exceeding Render Free's 512 MB cap). Linux `python:3.11-slim` with `MALLOC_ARENA_MAX=2` may use slightly less RSS than Windows, so a real `docker run --memory=512m` test on Linux/Docker Desktop is required before relying on Render Free.
-2. **If Linux Docker `--memory=512m` OOM-kills during Grad-CAM:** Either use a higher-RAM host (e.g., Render Starter 2 GB if explicitly approved, or Hugging Face Spaces Free CPU Basic with 16 GB RAM).
-3. **Per-process rate limiting:** `InMemoryRateLimiter` is per-process and assumes `--workers 1` on a single instance.
+1. **Tight 512 MB Headroom (~40 MiB):** Render Free is viable for low-concurrency prototype/demo testing (`--workers 1`, sequential requests, standard fundus PNG/JPEG sizes). High-resolution 10–15 MB uploads, concurrent traffic, or buffering the 15.6 MB cold-start checkpoint download could approach the 512 MiB cap; a 1–2 GB plan is advisable if scaling beyond a demo.
+2. **Per-process rate limiting:** `InMemoryRateLimiter` is per-process and assumes `--workers 1` on a single instance.
+3. **Full production setup:** See [docs/DEPLOYMENT.md](DEPLOYMENT.md) for Supabase migrations, RLS, private bucket sizing for the 15.61 MiB checkpoint, `bootstrap_admin.py`, and backup/restore procedures.

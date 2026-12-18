@@ -68,7 +68,11 @@ npm.cmd run dev
 
 ## Documentation
 
+- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — Production configuration, Supabase setup, checkpoint provisioning, and backup/recovery runbook
+- [docs/DEPLOYMENT_RENDER_DOCKER.md](docs/DEPLOYMENT_RENDER_DOCKER.md) — CPU-only Docker build, Render blueprint, and 512 MB benchmark results
+- [docs/DEPLOYMENT_VERCEL_FRONTEND.md](docs/DEPLOYMENT_VERCEL_FRONTEND.md) — Vercel Next.js deployment, `/api/backend` same-origin proxy, and security headers
+- [docs/SUPABASE_INTEGRATION.md](docs/SUPABASE_INTEGRATION.md) — Supabase PostgreSQL, RLS, and private Storage developer guide
 - [docs/RESEARCH_AND_EVALUATION_REPORT.md](docs/RESEARCH_AND_EVALUATION_REPORT.md) — full technical & research report
 - [docs/DEDUP_THRESHOLD_CALIBRATION.md](docs/DEDUP_THRESHOLD_CALIBRATION.md) — empirical near-duplicate calibration
 - [docs/PROJECT_ARCHITECTURE.md](docs/PROJECT_ARCHITECTURE.md) — system & Colab-to-local architecture
-- [PROJECT_STATUS.md](PROJECT_STATUS.md) — live implementation, test, and Colab validation status
+- [PROJECT_STATUS.md](PROJECT_STATUS.md) — live implementation, test, and deployment readiness status
