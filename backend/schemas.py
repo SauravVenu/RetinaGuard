@@ -26,6 +26,11 @@ class HealthResponse(BaseModel):
     disclaimer: str
 
 
+class ReadinessResponse(BaseModel):
+    status: str
+    database: str
+
+
 class ClassProbability(BaseModel):
     grade: int = Field(..., ge=0, le=4)
     label: str

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import os
 import secrets
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 import uuid
 
 from argon2 import PasswordHasher
@@ -24,6 +24,7 @@ CSRF_HEADER_EXPECTED = "RetinaGuard-Web"
 JWT_ALGORITHM = "HS256"
 MIN_JWT_SECRET_LENGTH = 32
 VALID_APP_ENVS = frozenset({"production", "development", "test"})
+VALID_COOKIE_SAMESITE = frozenset({"lax", "none"})
 PLACEHOLDER_JWT_SECRETS = frozenset(
     {
         "replace-with-strong-random-secret",
@@ -81,11 +82,18 @@ def validate_runtime_security_config(
     jwt_secret: Optional[str],
     cookie_secure: bool,
     cors_origins: list[str],
+    cookie_samesite: str = "lax",
 ) -> str:
     """Enforce fail-closed security invariants before the backend serves traffic."""
     if any(origin.strip() == "*" for origin in cors_origins):
         raise RuntimeError(
             "Wildcard '*' in RETINAGUARD_CORS_ORIGINS is prohibited when credentials are enabled."
+        )
+
+    normalized_samesite = get_cookie_samesite(cookie_samesite)
+    if normalized_samesite == "none" and not cookie_secure:
+        raise RuntimeError(
+            "RETINAGUARD_COOKIE_SAMESITE=none requires Secure cookies (RETINAGUARD_COOKIE_SECURE=true)."
         )
 
     candidate_secret = (
@@ -173,6 +181,22 @@ def is_cookie_secure(env: Optional[str] = None) -> bool:
     return parse_bool_env("RETINAGUARD_COOKIE_SECURE", default=(resolved_env == "production"))
 
 
+def get_cookie_samesite(explicit: Optional[str] = None) -> Literal["lax", "none"]:
+    """Resolve and validate cookie SameSite policy ('lax' default, or 'none' with Secure)."""
+    raw = (
+        explicit
+        if explicit is not None
+        else os.environ.get("RETINAGUARD_COOKIE_SAMESITE", "lax")
+    ).strip().lower()
+    if not raw:
+        raw = "lax"
+    if raw not in VALID_COOKIE_SAMESITE:
+        raise RuntimeError(
+            f"Invalid RETINAGUARD_COOKIE_SAMESITE='{raw}'. Must be one of: lax, none."
+        )
+    return "none" if raw == "none" else "lax"
+
+
 def create_access_token(
     *,
     doctor: Doctor,
@@ -226,28 +250,44 @@ def set_auth_cookie(
     max_age_seconds: int,
     *,
     secure: Optional[bool] = None,
+    samesite: Optional[str] = None,
 ) -> None:
-    """Attach the JWT in an HttpOnly SameSite=Lax cookie."""
+    """Attach the JWT in an HttpOnly cookie with validated SameSite ('lax' or 'none')."""
     cookie_secure = is_cookie_secure() if secure is None else secure
+    cookie_samesite = get_cookie_samesite(samesite)
+    if cookie_samesite == "none" and not cookie_secure:
+        raise RuntimeError(
+            "RETINAGUARD_COOKIE_SAMESITE=none requires Secure cookies (RETINAGUARD_COOKIE_SECURE=true)."
+        )
     response.set_cookie(
         key=AUTH_COOKIE_NAME,
         value=token,
         httponly=True,
         secure=cookie_secure,
-        samesite="lax",
+        samesite=cookie_samesite,
         max_age=max_age_seconds,
         path="/",
     )
 
 
-def clear_auth_cookie(response: Response, *, secure: Optional[bool] = None) -> None:
+def clear_auth_cookie(
+    response: Response,
+    *,
+    secure: Optional[bool] = None,
+    samesite: Optional[str] = None,
+) -> None:
     """Clear the HttpOnly session cookie on logout."""
     cookie_secure = is_cookie_secure() if secure is None else secure
+    cookie_samesite = get_cookie_samesite(samesite)
+    if cookie_samesite == "none" and not cookie_secure:
+        raise RuntimeError(
+            "RETINAGUARD_COOKIE_SAMESITE=none requires Secure cookies (RETINAGUARD_COOKIE_SECURE=true)."
+        )
     response.delete_cookie(
         key=AUTH_COOKIE_NAME,
         httponly=True,
         secure=cookie_secure,
-        samesite="lax",
+        samesite=cookie_samesite,
         path="/",
     )
 

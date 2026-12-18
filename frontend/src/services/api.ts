@@ -9,9 +9,32 @@ import type {
 const CSRF_HEADER_NAME = "X-Requested-With";
 const CSRF_HEADER_VALUE = "RetinaGuard-Web";
 
-export const API_BASE_URL = (
-  process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000"
-).replace(/\/+$/, "");
+export const PROXY_API_BASE_URL = "/api/backend";
+export const DEV_DEFAULT_API_BASE_URL = "http://127.0.0.1:8000";
+
+/**
+ * Resolve the browser-facing API base URL:
+ * - Production always uses the relative same-origin Next.js proxy (`/api/backend`)
+ *   so HttpOnly SameSite=Lax cookies work without exposing any backend hostname.
+ * - Local development uses `NEXT_PUBLIC_API_URL` if set, or `http://127.0.0.1:8000`.
+ */
+export function resolveApiBaseUrl(options?: {
+  nodeEnv?: string;
+  publicApiUrl?: string;
+}): string {
+  const env = options?.nodeEnv ?? process.env.NODE_ENV;
+  if (env === "production") {
+    return PROXY_API_BASE_URL;
+  }
+  const devUrl = (
+    options?.publicApiUrl ??
+    process.env.NEXT_PUBLIC_API_URL ??
+    DEV_DEFAULT_API_BASE_URL
+  ).trim();
+  return (devUrl || DEV_DEFAULT_API_BASE_URL).replace(/\/+$/, "");
+}
+
+export const API_BASE_URL = resolveApiBaseUrl();
 
 export const ALLOWED_IMAGE_MIME_TYPES = new Set([
   "image/png",
@@ -59,6 +82,7 @@ export async function fetchBackendHealth(signal?: AbortSignal): Promise<HealthRe
   try {
     response = await fetch(`${API_BASE_URL}/health`, {
       method: "GET",
+      credentials: "include",
       signal,
       cache: "no-store",
     });

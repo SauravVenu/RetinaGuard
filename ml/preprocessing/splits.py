@@ -247,7 +247,12 @@ def _select_best_sgkf_fold(
     best_score: float | None = None
     best_pair: tuple[np.ndarray, np.ndarray] | None = None
 
-    for keep_pos, hold_pos in sgkf.split(indices, labels, groups):
+    try:
+        split_pairs = list(sgkf.split(indices, labels, groups))
+    except ValueError:
+        return np.array([], dtype=int), np.array([], dtype=int), False
+
+    for keep_pos, hold_pos in split_pairs:
         if len(keep_pos) == 0 or len(hold_pos) == 0:
             continue
         hold_labels = labels[hold_pos]

@@ -10,6 +10,7 @@ returns a clean JSON payload with an educational research disclaimer.
 from __future__ import annotations
 
 import base64
+import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -18,12 +19,14 @@ import uuid
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from backend.auth import (
     get_app_env,
+    get_cookie_samesite,
     get_current_doctor,
     is_cookie_secure,
     parse_bool_env,
@@ -36,6 +39,7 @@ from backend.db import (
     get_db,
     init_db_schema,
 )
+from backend.model_bootstrap import ensure_verified_checkpoint
 from backend.models import Doctor, Patient
 from backend.routes.auth import router as auth_router
 from backend.routes.patients import router as patients_router
@@ -44,13 +48,24 @@ from backend.routes.screenings import (
     router as screenings_router,
     validate_eye_value,
 )
-from backend.schemas import HealthResponse, PredictionResponse
+from backend.schemas import HealthResponse, PredictionResponse, ReadinessResponse
+from backend.security_middleware import (
+    InMemoryRateLimiter,
+    ProductionHardeningMiddleware,
+    RateLimitRule,
+    emit_json_log,
+    resolve_rate_limit_enabled,
+    resolve_rate_limit_rules,
+    resolve_trust_proxy_headers,
+)
 from backend.storage import (
+    DEFAULT_STORAGE_BUCKET,
     LocalPrivateStorageBackend,
     PrivateStorageBackend,
     StorageError,
     StorageObjectNotFoundError,
     StoragePathError,
+    SupabaseStorageBackend,
     build_screening_object_path,
     create_storage_backend,
     extension_for_content_type,
@@ -78,15 +93,62 @@ def _resolve_checkpoint_path(explicit: Optional[str] = None) -> Optional[Path]:
     return DEFAULT_CHECKPOINT_CANDIDATES[0]
 
 
+def configure_cpu_runtime_threads() -> dict[str, Optional[int]]:
+    """Apply optional PyTorch and OpenCV CPU thread caps from environment variables.
+
+    Configured in Python in addition to OMP/MKL/OPENBLAS env vars because PyTorch
+    and OpenCV may spawn internal thread pools unless explicitly bounded in-process.
+    """
+    applied: dict[str, Optional[int]] = {"torch_threads": None, "opencv_threads": None}
+
+    raw_torch = (os.environ.get("RETINAGUARD_TORCH_NUM_THREADS") or "").strip()
+    if raw_torch:
+        try:
+            torch_threads = int(raw_torch)
+        except ValueError as exc:
+            raise RuntimeError(
+                f"Invalid integer for RETINAGUARD_TORCH_NUM_THREADS='{raw_torch}'."
+            ) from exc
+        if torch_threads < 1:
+            raise RuntimeError("RETINAGUARD_TORCH_NUM_THREADS must be >= 1.")
+        import torch
+
+        torch.set_num_threads(torch_threads)
+        applied["torch_threads"] = torch_threads
+
+    raw_cv = (os.environ.get("RETINAGUARD_OPENCV_NUM_THREADS") or "").strip()
+    if raw_cv:
+        try:
+            cv_threads = int(raw_cv)
+        except ValueError as exc:
+            raise RuntimeError(
+                f"Invalid integer for RETINAGUARD_OPENCV_NUM_THREADS='{raw_cv}'."
+            ) from exc
+        if cv_threads < 0:
+            raise RuntimeError("RETINAGUARD_OPENCV_NUM_THREADS must be >= 0.")
+        import cv2
+
+        cv2.setNumThreads(cv_threads)
+        applied["opencv_threads"] = cv_threads
+
+    return applied
+
+
 def create_app(
     *,
     checkpoint_path: Optional[str] = None,
+    checkpoint_sha256: Optional[str] = None,
+    checkpoint_storage_client: Optional[PrivateStorageBackend] = None,
     allow_untrained_fallback: Optional[bool] = None,
     database_url: Optional[str] = None,
     jwt_secret: Optional[str] = None,
     require_auth: Optional[bool] = None,
     env: Optional[str] = None,
     cookie_secure: Optional[bool] = None,
+    cookie_samesite: Optional[str] = None,
+    rate_limit_enabled: Optional[bool] = None,
+    rate_limit_overrides: Optional[dict[tuple[str, str], RateLimitRule]] = None,
+    trust_proxy_headers: Optional[bool] = None,
     storage_backend: Optional[PrivateStorageBackend] = None,
     storage_dir: Optional[str] = None,
 ) -> FastAPI:
@@ -116,23 +178,35 @@ def create_app(
             if cookie_secure is not None
             else is_cookie_secure(resolved_env)
         )
+        resolved_cookie_samesite = get_cookie_samesite(cookie_samesite)
+        resolved_rate_limit_enabled = resolve_rate_limit_enabled(
+            resolved_env, explicit=rate_limit_enabled
+        )
+        resolved_trust_proxy = resolve_trust_proxy_headers(trust_proxy_headers)
+        resolved_rate_limits = resolve_rate_limit_rules(rate_limit_overrides)
         validated_jwt_secret = validate_runtime_security_config(
             env=resolved_env,
             require_auth=resolved_require_auth,
             jwt_secret=jwt_secret,
             cookie_secure=resolved_cookie_secure,
             cors_origins=cors_origins,
+            cookie_samesite=resolved_cookie_samesite,
         )
 
         db_engine = create_db_engine(database_url)
-        init_db_schema(db_engine)
         session_factory = create_session_factory(db_engine)
-        with session_factory() as init_session:
-            ensure_default_hospital(init_session)
+        if resolved_env != "production":
+            init_db_schema(db_engine)
+            with session_factory() as init_session:
+                ensure_default_hospital(init_session)
 
         app.state.env = resolved_env
         app.state.require_auth = resolved_require_auth
         app.state.cookie_secure = resolved_cookie_secure
+        app.state.cookie_samesite = resolved_cookie_samesite
+        app.state.rate_limit_enabled = resolved_rate_limit_enabled
+        app.state.rate_limiter = InMemoryRateLimiter(resolved_rate_limits)
+        app.state.trust_proxy_headers = resolved_trust_proxy
         app.state.db_engine = db_engine
         app.state.db_session_factory = session_factory
         app.state.jwt_secret = validated_jwt_secret
@@ -145,8 +219,36 @@ def create_app(
                 local_root_dir=(Path(storage_dir) if storage_dir else None),
             )
         )
+        effective_ckpt_path = resolved_ckpt
+        should_bootstrap_checkpoint = (not fallback_flag) and (
+            resolved_env == "production"
+            or checkpoint_sha256 is not None
+            or bool((os.environ.get("RETINAGUARD_CHECKPOINT_SHA256") or "").strip())
+            or checkpoint_storage_client is not None
+            or (resolved_ckpt is not None and not resolved_ckpt.is_file())
+        )
+        if should_bootstrap_checkpoint:
+            configured_ckpt_bucket = (
+                os.environ.get("RETINAGUARD_CHECKPOINT_STORAGE_BUCKET")
+                or os.environ.get("SUPABASE_STORAGE_BUCKET")
+                or DEFAULT_STORAGE_BUCKET
+            ).strip()
+            effective_ckpt_client = checkpoint_storage_client
+            if (
+                effective_ckpt_client is None
+                and isinstance(app.state.storage, SupabaseStorageBackend)
+                and app.state.storage.bucket == configured_ckpt_bucket
+            ):
+                effective_ckpt_client = app.state.storage
+            effective_ckpt_path = ensure_verified_checkpoint(
+                checkpoint_path=resolved_ckpt,
+                expected_sha256=checkpoint_sha256,
+                storage_client=effective_ckpt_client,
+            )
+
+        configure_cpu_runtime_threads()
         app.state.predictor = RetinaGuardPredictor(
-            checkpoint_path=resolved_ckpt,
+            checkpoint_path=effective_ckpt_path,
             preprocessing_config_path=os.environ.get(
                 "RETINAGUARD_PREPROCESSING_CONFIG", "configs/preprocessing.yaml"
             ),
@@ -167,6 +269,7 @@ def create_app(
         lifespan=lifespan,
     )
 
+    app.add_middleware(ProductionHardeningMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_origins,
@@ -175,6 +278,23 @@ def create_app(
         allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
     )
 
+    @app.exception_handler(Exception)
+    async def _sanitized_unhandled_exception_handler(
+        request: Request, exc: Exception
+    ) -> JSONResponse:
+        emit_json_log(
+            logging.ERROR,
+            "unhandled_exception",
+            method=request.method,
+            path=request.url.path,
+            status_code=500,
+            error_type=type(exc).__name__,
+        )
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "An internal server error occurred."},
+        )
+
     app.include_router(auth_router)
     app.include_router(patients_router)
     app.include_router(screenings_router)
@@ -182,15 +302,50 @@ def create_app(
     @app.get("/health", response_model=HealthResponse)
     def health_check() -> HealthResponse:
         predictor: RetinaGuardPredictor = app.state.predictor
+        is_prod = getattr(app.state, "env", "production") == "production"
+        exposed_checkpoint_path = (
+            None
+            if is_prod
+            else (str(predictor.checkpoint_path) if predictor.model_loaded_from_checkpoint else None)
+        )
         return HealthResponse(
             status="ok",
             model_architecture=predictor.model.config.architecture,
             trained_checkpoint_loaded=predictor.model_loaded_from_checkpoint,
             device=str(predictor.device),
-            checkpoint_path=(
-                str(predictor.checkpoint_path) if predictor.model_loaded_from_checkpoint else None
-            ),
+            checkpoint_path=exposed_checkpoint_path,
             disclaimer=EDUCATIONAL_DISCLAIMER,
+        )
+
+    def _ping_database() -> None:
+        with app.state.db_engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+
+    @app.get("/health/ready", response_model=ReadinessResponse)
+    async def readiness_check() -> Response:
+        try:
+            await run_in_threadpool(_ping_database)
+        except Exception as exc:
+            emit_json_log(
+                logging.ERROR,
+                "readiness_check_failed",
+                path="/health/ready",
+                status_code=503,
+                error_type=type(exc).__name__,
+            )
+            return JSONResponse(
+                status_code=503,
+                content=ReadinessResponse(
+                    status="unavailable",
+                    database="unavailable",
+                ).model_dump(),
+            )
+        return JSONResponse(
+            status_code=200,
+            content=ReadinessResponse(
+                status="ready",
+                database="connected",
+            ).model_dump(),
         )
 
     @app.post("/predict", response_model=PredictionResponse)

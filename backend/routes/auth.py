@@ -181,11 +181,13 @@ def login_doctor(
         expires_delta=timedelta(minutes=expire_minutes),
     )
     cookie_secure = getattr(request.app.state, "cookie_secure", None)
+    cookie_samesite = getattr(request.app.state, "cookie_samesite", None)
     set_auth_cookie(
         response,
         token,
         max_age_seconds=expire_minutes * 60,
         secure=cookie_secure,
+        samesite=cookie_samesite,
     )
 
     return LoginResponse(
@@ -213,7 +215,8 @@ def logout_doctor(
             # Expired or already invalid token — still clear cookie cleanly
             pass
     cookie_secure = getattr(request.app.state, "cookie_secure", None)
-    clear_auth_cookie(response, secure=cookie_secure)
+    cookie_samesite = getattr(request.app.state, "cookie_samesite", None)
+    clear_auth_cookie(response, secure=cookie_secure, samesite=cookie_samesite)
     return LogoutResponse(message="Signed out successfully.")
 
 
