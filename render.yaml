@@ -1,0 +1,77 @@
+# RetinaGuard — Conservative Render Blueprint (FastAPI + Docker Backend)
+# Database and private Storage are hosted externally on Supabase (not provisioned here).
+# Do NOT hardcode secrets in this file — configure all `sync: false` variables in Render Dashboard.
+#
+# Health vs Readiness:
+#   - /health       : Fast liveness check (used by Render healthCheckPath; redacts checkpoint_path in prod)
+#   - /health/ready : Readiness probe executing lightweight `SELECT 1` against Supabase PostgreSQL (200 or 503)
+
+services:
+  - type: web
+    name: retinaguard-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free
+    autoDeploy: false
+    healthCheckPath: /health
+    envVars:
+      # --- Non-secret production defaults ---
+      - key: RETINAGUARD_ENV
+        value: production
+      - key: RETINAGUARD_REQUIRE_AUTH
+        value: "true"
+      - key: RETINAGUARD_COOKIE_SECURE
+        value: "true"
+      - key: RETINAGUARD_COOKIE_SAMESITE
+        value: lax
+      - key: RETINAGUARD_STORAGE_BACKEND
+        value: supabase
+      - key: RETINAGUARD_ALLOW_DEMO_FALLBACK
+        value: "false"
+      - key: RETINAGUARD_TRUST_PROXY_HEADERS
+        value: "true"
+      - key: RETINAGUARD_RATE_LIMIT_ENABLED
+        value: "true"
+      - key: RETINAGUARD_RATE_LIMIT_LOGIN
+        value: 10/60
+      - key: RETINAGUARD_RATE_LIMIT_REGISTER
+        value: 5/60
+      - key: RETINAGUARD_RATE_LIMIT_PREDICT
+        value: 20/60
+      - key: RETINAGUARD_PREPROCESSING_CONFIG
+        value: configs/preprocessing.yaml
+      - key: RETINAGUARD_CHECKPOINT_PATH
+        value: artifacts/selected_model/final_efficientnet_b0.pt
+      - key: RETINAGUARD_CHECKPOINT_SHA256
+        value: 38C747096AE1155287989DFD99795823E4B2EE5691CAC3C75058EA253C5FFAE6
+      - key: RETINAGUARD_CHECKPOINT_STORAGE_BUCKET
+        value: retinaguard-private
+      - key: RETINAGUARD_CHECKPOINT_STORAGE_OBJECT
+        value: models/final_efficientnet_b0.pt
+      - key: SUPABASE_STORAGE_BUCKET
+        value: retinaguard-private
+      # --- Single-worker CPU memory guardrails ---
+      - key: OMP_NUM_THREADS
+        value: "1"
+      - key: MKL_NUM_THREADS
+        value: "1"
+      - key: OPENBLAS_NUM_THREADS
+        value: "1"
+      - key: MALLOC_ARENA_MAX
+        value: "2"
+      - key: RETINAGUARD_TORCH_NUM_THREADS
+        value: "1"
+      - key: RETINAGUARD_OPENCV_NUM_THREADS
+        value: "1"
+      # --- Manual secrets / environment-specific values (set in Render Dashboard) ---
+      - key: DATABASE_URL
+        sync: false
+      - key: RETINAGUARD_JWT_SECRET
+        sync: false
+      - key: RETINAGUARD_CORS_ORIGINS
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false

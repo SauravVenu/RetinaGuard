@@ -93,6 +93,47 @@ def _resolve_checkpoint_path(explicit: Optional[str] = None) -> Optional[Path]:
     return DEFAULT_CHECKPOINT_CANDIDATES[0]
 
 
+def configure_cpu_runtime_threads() -> dict[str, Optional[int]]:
+    """Apply optional PyTorch and OpenCV CPU thread caps from environment variables.
+
+    Configured in Python in addition to OMP/MKL/OPENBLAS env vars because PyTorch
+    and OpenCV may spawn internal thread pools unless explicitly bounded in-process.
+    """
+    applied: dict[str, Optional[int]] = {"torch_threads": None, "opencv_threads": None}
+
+    raw_torch = (os.environ.get("RETINAGUARD_TORCH_NUM_THREADS") or "").strip()
+    if raw_torch:
+        try:
+            torch_threads = int(raw_torch)
+        except ValueError as exc:
+            raise RuntimeError(
+                f"Invalid integer for RETINAGUARD_TORCH_NUM_THREADS='{raw_torch}'."
+            ) from exc
+        if torch_threads < 1:
+            raise RuntimeError("RETINAGUARD_TORCH_NUM_THREADS must be >= 1.")
+        import torch
+
+        torch.set_num_threads(torch_threads)
+        applied["torch_threads"] = torch_threads
+
+    raw_cv = (os.environ.get("RETINAGUARD_OPENCV_NUM_THREADS") or "").strip()
+    if raw_cv:
+        try:
+            cv_threads = int(raw_cv)
+        except ValueError as exc:
+            raise RuntimeError(
+                f"Invalid integer for RETINAGUARD_OPENCV_NUM_THREADS='{raw_cv}'."
+            ) from exc
+        if cv_threads < 0:
+            raise RuntimeError("RETINAGUARD_OPENCV_NUM_THREADS must be >= 0.")
+        import cv2
+
+        cv2.setNumThreads(cv_threads)
+        applied["opencv_threads"] = cv_threads
+
+    return applied
+
+
 def create_app(
     *,
     checkpoint_path: Optional[str] = None,
@@ -205,6 +246,7 @@ def create_app(
                 storage_client=effective_ckpt_client,
             )
 
+        configure_cpu_runtime_threads()
         app.state.predictor = RetinaGuardPredictor(
             checkpoint_path=effective_ckpt_path,
             preprocessing_config_path=os.environ.get(
