@@ -10,6 +10,7 @@ returns a clean JSON payload with an educational research disclaimer.
 from __future__ import annotations
 
 import base64
+import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -18,12 +19,14 @@ import uuid
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from backend.auth import (
     get_app_env,
+    get_cookie_samesite,
     get_current_doctor,
     is_cookie_secure,
     parse_bool_env,
@@ -44,7 +47,16 @@ from backend.routes.screenings import (
     router as screenings_router,
     validate_eye_value,
 )
-from backend.schemas import HealthResponse, PredictionResponse
+from backend.schemas import HealthResponse, PredictionResponse, ReadinessResponse
+from backend.security_middleware import (
+    InMemoryRateLimiter,
+    ProductionHardeningMiddleware,
+    RateLimitRule,
+    emit_json_log,
+    resolve_rate_limit_enabled,
+    resolve_rate_limit_rules,
+    resolve_trust_proxy_headers,
+)
 from backend.storage import (
     LocalPrivateStorageBackend,
     PrivateStorageBackend,
@@ -87,6 +99,10 @@ def create_app(
     require_auth: Optional[bool] = None,
     env: Optional[str] = None,
     cookie_secure: Optional[bool] = None,
+    cookie_samesite: Optional[str] = None,
+    rate_limit_enabled: Optional[bool] = None,
+    rate_limit_overrides: Optional[dict[tuple[str, str], RateLimitRule]] = None,
+    trust_proxy_headers: Optional[bool] = None,
     storage_backend: Optional[PrivateStorageBackend] = None,
     storage_dir: Optional[str] = None,
 ) -> FastAPI:
@@ -116,23 +132,35 @@ def create_app(
             if cookie_secure is not None
             else is_cookie_secure(resolved_env)
         )
+        resolved_cookie_samesite = get_cookie_samesite(cookie_samesite)
+        resolved_rate_limit_enabled = resolve_rate_limit_enabled(
+            resolved_env, explicit=rate_limit_enabled
+        )
+        resolved_trust_proxy = resolve_trust_proxy_headers(trust_proxy_headers)
+        resolved_rate_limits = resolve_rate_limit_rules(rate_limit_overrides)
         validated_jwt_secret = validate_runtime_security_config(
             env=resolved_env,
             require_auth=resolved_require_auth,
             jwt_secret=jwt_secret,
             cookie_secure=resolved_cookie_secure,
             cors_origins=cors_origins,
+            cookie_samesite=resolved_cookie_samesite,
         )
 
         db_engine = create_db_engine(database_url)
-        init_db_schema(db_engine)
         session_factory = create_session_factory(db_engine)
-        with session_factory() as init_session:
-            ensure_default_hospital(init_session)
+        if resolved_env != "production":
+            init_db_schema(db_engine)
+            with session_factory() as init_session:
+                ensure_default_hospital(init_session)
 
         app.state.env = resolved_env
         app.state.require_auth = resolved_require_auth
         app.state.cookie_secure = resolved_cookie_secure
+        app.state.cookie_samesite = resolved_cookie_samesite
+        app.state.rate_limit_enabled = resolved_rate_limit_enabled
+        app.state.rate_limiter = InMemoryRateLimiter(resolved_rate_limits)
+        app.state.trust_proxy_headers = resolved_trust_proxy
         app.state.db_engine = db_engine
         app.state.db_session_factory = session_factory
         app.state.jwt_secret = validated_jwt_secret
@@ -167,6 +195,7 @@ def create_app(
         lifespan=lifespan,
     )
 
+    app.add_middleware(ProductionHardeningMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_origins,
@@ -175,6 +204,23 @@ def create_app(
         allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
     )
 
+    @app.exception_handler(Exception)
+    async def _sanitized_unhandled_exception_handler(
+        request: Request, exc: Exception
+    ) -> JSONResponse:
+        emit_json_log(
+            logging.ERROR,
+            "unhandled_exception",
+            method=request.method,
+            path=request.url.path,
+            status_code=500,
+            error_type=type(exc).__name__,
+        )
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "An internal server error occurred."},
+        )
+
     app.include_router(auth_router)
     app.include_router(patients_router)
     app.include_router(screenings_router)
@@ -182,15 +228,50 @@ def create_app(
     @app.get("/health", response_model=HealthResponse)
     def health_check() -> HealthResponse:
         predictor: RetinaGuardPredictor = app.state.predictor
+        is_prod = getattr(app.state, "env", "production") == "production"
+        exposed_checkpoint_path = (
+            None
+            if is_prod
+            else (str(predictor.checkpoint_path) if predictor.model_loaded_from_checkpoint else None)
+        )
         return HealthResponse(
             status="ok",
             model_architecture=predictor.model.config.architecture,
             trained_checkpoint_loaded=predictor.model_loaded_from_checkpoint,
             device=str(predictor.device),
-            checkpoint_path=(
-                str(predictor.checkpoint_path) if predictor.model_loaded_from_checkpoint else None
-            ),
+            checkpoint_path=exposed_checkpoint_path,
             disclaimer=EDUCATIONAL_DISCLAIMER,
+        )
+
+    def _ping_database() -> None:
+        with app.state.db_engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+
+    @app.get("/health/ready", response_model=ReadinessResponse)
+    async def readiness_check() -> Response:
+        try:
+            await run_in_threadpool(_ping_database)
+        except Exception as exc:
+            emit_json_log(
+                logging.ERROR,
+                "readiness_check_failed",
+                path="/health/ready",
+                status_code=503,
+                error_type=type(exc).__name__,
+            )
+            return JSONResponse(
+                status_code=503,
+                content=ReadinessResponse(
+                    status="unavailable",
+                    database="unavailable",
+                ).model_dump(),
+            )
+        return JSONResponse(
+            status_code=200,
+            content=ReadinessResponse(
+                status="ready",
+                database="connected",
+            ).model_dump(),
         )
 
     @app.post("/predict", response_model=PredictionResponse)
