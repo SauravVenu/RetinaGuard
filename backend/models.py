@@ -18,6 +18,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -82,6 +83,11 @@ class Doctor(Base):
             name="ck_doctors_valid_status",
         ),
         Index("ix_doctors_hospital_status", "hospital_id", "status"),
+        Index(
+            "uq_doctors_login_id_lower",
+            text("lower(hospital_login_id)"),
+            unique=True,
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)

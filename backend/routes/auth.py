@@ -8,7 +8,8 @@ import os
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.auth import (
@@ -40,7 +41,7 @@ from backend.schemas import (
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
 
-GENERIC_LOGIN_ERROR = "Invalid Hospital ID or password."
+GENERIC_LOGIN_ERROR = "Invalid Doctor ID or password."
 
 
 def _to_doctor_profile(doctor: Doctor, hospital: Hospital) -> DoctorProfileResponse:
@@ -58,13 +59,11 @@ def _to_doctor_profile(doctor: Doctor, hospital: Hospital) -> DoctorProfileRespo
     )
 
 
-def _resolve_hospital_for_code(db: Session, hospital_code: str | None) -> Hospital:
-    code = (
-        (hospital_code or "").strip()
-        or os.environ.get("RETINAGUARD_DEFAULT_HOSPITAL_CODE", "RG-CLINIC").strip()
-        or "RG-CLINIC"
-    )
-    hospital = db.execute(select(Hospital).where(Hospital.code == code)).scalar_one_or_none()
+def _resolve_hospital_for_code(db: Session, hospital_code: str) -> Hospital:
+    code = hospital_code.strip().upper()
+    hospital = db.execute(
+        select(Hospital).where(func.upper(Hospital.code) == code)
+    ).scalar_one_or_none()
     if hospital is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -80,33 +79,36 @@ def register_doctor(
 ) -> RegisterResponse:
     """Register a new doctor account in ``pending`` status awaiting hospital-admin approval."""
     hospital = _resolve_hospital_for_code(db, payload.hospital_code)
-    login_id = payload.hospital_id.strip()
+    doctor_id = payload.doctor_id
     full_name = payload.full_name.strip()
-    email = payload.email.strip().lower() if payload.email and payload.email.strip() else None
 
     existing = db.execute(
-        select(Doctor).where(
-            Doctor.hospital_id == hospital.id,
-            Doctor.hospital_login_id == login_id,
-        )
+        select(Doctor).where(func.lower(Doctor.hospital_login_id) == doctor_id.lower())
     ).scalar_one_or_none()
     if existing is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="An account with this Hospital ID is already registered.",
+            detail="An account with this Doctor ID is already registered.",
         )
 
     doctor = Doctor(
         hospital_id=hospital.id,
-        hospital_login_id=login_id,
+        hospital_login_id=doctor_id,
         full_name=full_name,
-        email=email,
+        email=None,
         password_hash=hash_password(payload.password),
         role="doctor",
         status="pending",
     )
     db.add(doctor)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this Doctor ID is already registered.",
+        ) from None
     db.refresh(doctor)
 
     return RegisterResponse(
@@ -122,35 +124,18 @@ def login_doctor(
     response: Response,
     db: Session = Depends(get_db),
 ) -> LoginResponse:
-    """Authenticate an active doctor by Hospital ID and password and issue a signed JWT."""
-    login_id = payload.hospital_id.strip()
-
-    if payload.hospital_code and payload.hospital_code.strip():
-        hospital = db.execute(
-            select(Hospital).where(Hospital.code == payload.hospital_code.strip())
-        ).scalar_one_or_none()
-        if hospital is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail=GENERIC_LOGIN_ERROR,
-            )
-        doctor = db.execute(
-            select(Doctor).where(
-                Doctor.hospital_id == hospital.id,
-                Doctor.hospital_login_id == login_id,
-            )
-        ).scalar_one_or_none()
-    else:
-        matches = db.execute(
-            select(Doctor).where(Doctor.hospital_login_id == login_id)
-        ).scalars().all()
-        if len(matches) != 1:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail=GENERIC_LOGIN_ERROR,
-            )
-        doctor = matches[0]
-        hospital = db.get(Hospital, doctor.hospital_id)
+    """Authenticate an active doctor by Doctor ID and password and issue a signed JWT."""
+    doctor_id = payload.doctor_id
+    matches = db.execute(
+        select(Doctor).where(func.lower(Doctor.hospital_login_id) == doctor_id.lower())
+    ).scalars().all()
+    if len(matches) != 1:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=GENERIC_LOGIN_ERROR,
+        )
+    doctor = matches[0]
+    hospital = db.get(Hospital, doctor.hospital_id)
 
     if doctor is None or hospital is None or not verify_password(payload.password, doctor.password_hash):
         raise HTTPException(

@@ -63,13 +63,13 @@ def _create_stepc_app(tmp_path: Path, *, storage_backend=None):
     return app, db_url, storage_dir
 
 
-def _login_bearer(client: TestClient, *, hospital_id: str, password: str, hospital_code: str) -> str:
+def _login_bearer(client: TestClient, *, hospital_id: str, password: str, hospital_code: str = "") -> str:
+    del hospital_code
     resp = client.post(
         "/auth/login",
         json={
-            "hospital_id": hospital_id,
+            "doctor_id": hospital_id,
             "password": password,
-            "hospital_code": hospital_code,
         },
     )
     assert resp.status_code == 200, resp.text
@@ -298,9 +298,8 @@ def test_private_storage_upload_signed_url_pdf_archiving_and_cross_hospital_isol
                 cookie_client.post(
                     "/auth/login",
                     json={
-                        "hospital_id": "ADMIN-ST-A",
+                        "doctor_id": "ADMIN-ST-A",
                         "password": "AdminStorageA#2026!",
-                        "hospital_code": "RG-CLINIC",
                     },
                 ).status_code
                 == 200
