@@ -62,7 +62,7 @@ def test_complete_15_step_end_to_end_clinical_workflow(tmp_path: Path) -> None:
         hosp_a_id, _ = bootstrap_first_hospital_admin(
             hospital_code="RG-CLINIC",
             hospital_name="Hospital Alpha",
-            login_id="ADMIN-E2E-A",
+            email="admin-e2e-a@alpha.example.com",
             full_name="Dr. Admin Alpha",
             password="AdminAlphaPass#2026!",
             database_url=db_url,
@@ -70,19 +70,18 @@ def test_complete_15_step_end_to_end_clinical_workflow(tmp_path: Path) -> None:
         bootstrap_first_hospital_admin(
             hospital_code="HOSP-B",
             hospital_name="Hospital Beta",
-            login_id="ADMIN-E2E-B",
+            email="admin-e2e-b@beta.example.com",
             full_name="Dr. Admin Beta",
             password="AdminBetaPass#2026!",
             database_url=db_url,
         )
 
-        # Step 1: Hospital A administrator logs in
+        # Step 1: Hospital A administrator logs in (email + password only)
         admin_login = client.post(
             "/auth/login",
             json={
-                "hospital_id": "ADMIN-E2E-A",
+                "email": "admin-e2e-a@alpha.example.com",
                 "password": "AdminAlphaPass#2026!",
-                "hospital_code": "RG-CLINIC",
             },
         )
         assert admin_login.status_code == 200
@@ -93,7 +92,7 @@ def test_complete_15_step_end_to_end_clinical_workflow(tmp_path: Path) -> None:
             "/auth/register",
             json={
                 "full_name": "Dr. E2E Clinician",
-                "hospital_id": "DR-E2E-01",
+                "email": "dr-e2e-01@gmail.com",
                 "password": "ClinicianPass#2026",
                 "hospital_code": "RG-CLINIC",
             },
@@ -112,9 +111,8 @@ def test_complete_15_step_end_to_end_clinical_workflow(tmp_path: Path) -> None:
             client.post(
                 "/auth/login",
                 json={
-                    "hospital_id": "DR-E2E-01",
+                    "email": "dr-e2e-01@gmail.com",
                     "password": "ClinicianPass#2026",
-                    "hospital_code": "RG-CLINIC",
                 },
             ).status_code
             == 403
@@ -132,9 +130,8 @@ def test_complete_15_step_end_to_end_clinical_workflow(tmp_path: Path) -> None:
             doc_login = doc_client.post(
                 "/auth/login",
                 json={
-                    "hospital_id": "DR-E2E-01",
+                    "email": "dr-e2e-01@gmail.com",
                     "password": "ClinicianPass#2026",
-                    "hospital_code": "RG-CLINIC",
                 },
             )
             assert doc_login.status_code == 200
@@ -214,9 +211,8 @@ def test_complete_15_step_end_to_end_clinical_workflow(tmp_path: Path) -> None:
             admin_b_login = client.post(
                 "/auth/login",
                 json={
-                    "hospital_id": "ADMIN-E2E-B",
+                    "email": "admin-e2e-b@beta.example.com",
                     "password": "AdminBetaPass#2026!",
-                    "hospital_code": "HOSP-B",
                 },
             )
             admin_b_headers = {"Authorization": f"Bearer {admin_b_login.json()['access_token']}"}

@@ -228,7 +228,7 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
       ...prev,
       hospitalName: doctor.hospital_name || prev.hospitalName,
       doctorName: doctor.full_name,
-      hospitalIdOrEmail: doctor.hospital_login_id,
+      hospitalIdOrEmail: doctor.email || doctor.hospital_login_id,
     }));
   }, []);
 

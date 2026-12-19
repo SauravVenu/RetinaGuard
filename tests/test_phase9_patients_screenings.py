@@ -44,13 +44,12 @@ def _create_stepb_app(tmp_path: Path):
     return app, db_url
 
 
-def _login_bearer(client: TestClient, *, hospital_id: str, password: str, hospital_code: str) -> str:
+def _login_bearer(client: TestClient, *, email: str, password: str) -> str:
     resp = client.post(
         "/auth/login",
         json={
-            "hospital_id": hospital_id,
+            "email": email,
             "password": password,
-            "hospital_code": hospital_code,
         },
     )
     assert resp.status_code == 200, resp.text
@@ -133,19 +132,19 @@ def test_patient_crud_validation_search_and_unauthorized_rejection(tmp_path: Pat
         bootstrap_first_hospital_admin(
             hospital_code="RG-CLINIC",
             hospital_name="RetinaGuard Clinical Center",
-            login_id="ADMIN-A",
+            email="admin-a@alpha.example.com",
             full_name="Dr. Admin A",
             password="AdminPasswordA#2026!",
             database_url=db_url,
         )
         admin_token = _login_bearer(
-            client, hospital_id="ADMIN-A", password="AdminPasswordA#2026!", hospital_code="RG-CLINIC"
+            client, email="admin-a@alpha.example.com", password="AdminPasswordA#2026!"
         )
         reg = client.post(
             "/auth/register",
             json={
                 "full_name": "Dr. Priya Menon",
-                "hospital_id": "DR-MENON-01",
+                "email": "dr.menon@gmail.com",
                 "password": "DoctorPassword#2026",
                 "hospital_code": "RG-CLINIC",
             },
@@ -162,9 +161,8 @@ def test_patient_crud_validation_search_and_unauthorized_rejection(tmp_path: Pat
 
         doc_token = _login_bearer(
             client,
-            hospital_id="DR-MENON-01",
+            email="dr.menon@gmail.com",
             password="DoctorPassword#2026",
-            hospital_code="RG-CLINIC",
         )
         headers = {"Authorization": f"Bearer {doc_token}"}
 
@@ -250,7 +248,7 @@ def test_screening_persistence_predict_integration_and_hospital_isolation(tmp_pa
         hosp_a_id, _ = bootstrap_first_hospital_admin(
             hospital_code="RG-CLINIC",
             hospital_name="Hospital Alpha",
-            login_id="ADMIN-ALPHA",
+            email="admin-alpha@alpha.example.com",
             full_name="Admin Alpha",
             password="AdminAlphaPass#2026!",
             database_url=db_url,
@@ -258,7 +256,7 @@ def test_screening_persistence_predict_integration_and_hospital_isolation(tmp_pa
         hosp_b_id, _ = bootstrap_first_hospital_admin(
             hospital_code="HOSP-BETA",
             hospital_name="Hospital Beta",
-            login_id="ADMIN-BETA",
+            email="admin-beta@beta.example.com",
             full_name="Admin Beta",
             password="AdminBetaPass#2026!",
             database_url=db_url,
@@ -266,10 +264,10 @@ def test_screening_persistence_predict_integration_and_hospital_isolation(tmp_pa
         assert hosp_a_id != hosp_b_id
 
         token_a = _login_bearer(
-            client, hospital_id="ADMIN-ALPHA", password="AdminAlphaPass#2026!", hospital_code="RG-CLINIC"
+            client, email="admin-alpha@alpha.example.com", password="AdminAlphaPass#2026!"
         )
         token_b = _login_bearer(
-            client, hospital_id="ADMIN-BETA", password="AdminBetaPass#2026!", hospital_code="HOSP-BETA"
+            client, email="admin-beta@beta.example.com", password="AdminBetaPass#2026!"
         )
         headers_a = {"Authorization": f"Bearer {token_a}"}
         headers_b = {"Authorization": f"Bearer {token_b}"}
@@ -420,13 +418,13 @@ def test_schema_extra_forbid_prediction_consistency_and_review_state_guards(
         hosp_a_id, _ = bootstrap_first_hospital_admin(
             hospital_code="RG-CLINIC",
             hospital_name="Hospital Alpha",
-            login_id="ADMIN-REM-1",
+            email="admin-rem-1@alpha.example.com",
             full_name="Admin Rem",
             password="AdminRemPass#2026!",
             database_url=db_url,
         )
         token = _login_bearer(
-            client, hospital_id="ADMIN-REM-1", password="AdminRemPass#2026!", hospital_code="RG-CLINIC"
+            client, email="admin-rem-1@alpha.example.com", password="AdminRemPass#2026!"
         )
         headers = {"Authorization": f"Bearer {token}"}
 
@@ -617,7 +615,7 @@ def test_csrf_pending_disabled_doctors_reference_retry_and_predict_rollback(
         bootstrap_first_hospital_admin(
             hospital_code="RG-CLINIC",
             hospital_name="Hospital Alpha",
-            login_id="ADMIN-CSRF",
+            email="admin-csrf@alpha.example.com",
             full_name="Admin CSRF",
             password="AdminCsrfPass#2026!",
             database_url=db_url,
@@ -627,9 +625,8 @@ def test_csrf_pending_disabled_doctors_reference_retry_and_predict_rollback(
         login_resp = client.post(
             "/auth/login",
             json={
-                "hospital_id": "ADMIN-CSRF",
+                "email": "admin-csrf@alpha.example.com",
                 "password": "AdminCsrfPass#2026!",
-                "hospital_code": "RG-CLINIC",
             },
         )
         assert login_resp.status_code == 200
@@ -683,7 +680,7 @@ def test_csrf_pending_disabled_doctors_reference_retry_and_predict_rollback(
             "/auth/register",
             json={
                 "full_name": "Dr. Pending Doc",
-                "hospital_id": "DR-PEND-1",
+                "email": "dr-pend-1@yahoo.com",
                 "password": "PendingPassword#1",
                 "hospital_code": "RG-CLINIC",
             },
@@ -695,7 +692,7 @@ def test_csrf_pending_disabled_doctors_reference_retry_and_predict_rollback(
             headers={"Authorization": f"Bearer {admin_token}"},
         )
         doc_token = _login_bearer(
-            client, hospital_id="DR-PEND-1", password="PendingPassword#1", hospital_code="RG-CLINIC"
+            client, email="dr-pend-1@yahoo.com", password="PendingPassword#1"
         )
         client.post(
             f"/auth/admin/doctors/{doc_id}/disable",

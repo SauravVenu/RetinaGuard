@@ -9,9 +9,9 @@ Security guarantees:
 
 Usage:
     python -m backend.bootstrap_admin \\
-        --hospital-code RG-CLINIC \\
-        --hospital-name "RetinaGuard Clinical Center" \\
-        --login-id ADMIN-001 \\
+        --hospital-code ASTER \\
+        --hospital-name "Aster Hospital" \\
+        --email admin@asterhospital.com \\
         --full-name "Dr. Clinic Administrator"
 """
 
@@ -26,7 +26,7 @@ from typing import Optional
 
 from sqlalchemy import func, select
 
-from backend.auth import hash_password
+from backend.auth import hash_password, normalize_and_validate_email
 from backend.db import create_db_engine, create_session_factory, init_db_schema
 from backend.models import Doctor, Hospital
 
@@ -43,22 +43,23 @@ def bootstrap_first_hospital_admin(
     *,
     hospital_code: str,
     hospital_name: str,
-    login_id: str,
     full_name: str,
     password: str,
     email: Optional[str] = None,
+    login_id: Optional[str] = None,
     database_url: Optional[str] = None,
 ) -> tuple[str, str]:
     """Provision the initial hospital_admin account for a hospital exactly once.
 
-    Returns ``(hospital_id, admin_doctor_id)`` on success.
+    Requires a valid, globally unique administrator email (any domain, normalized
+    via trim + lowercase). Returns ``(hospital_id, admin_doctor_id)`` on success.
     Raises ``BootstrapAlreadyCompletedError`` if the hospital already has an admin.
     """
     code = hospital_code.strip()
     name = hospital_name.strip()
-    cleaned_login = login_id.strip()
+    raw_email = (email if email is not None else (login_id or "")).strip()
+    normalized_email = normalize_and_validate_email(raw_email)
     cleaned_name = full_name.strip()
-    cleaned_email = email.strip().lower() if email and email.strip() else None
 
     if not HOSPITAL_CODE_PATTERN.match(code):
         raise ValueError(
@@ -66,8 +67,6 @@ def bootstrap_first_hospital_admin(
         )
     if len(name) < 2:
         raise ValueError("hospital_name must be at least 2 characters.")
-    if not LOGIN_ID_PATTERN.match(cleaned_login):
-        raise ValueError("Invalid login_id format.")
     if len(cleaned_name) < 2:
         raise ValueError("full_name must be at least 2 characters.")
     if not password or len(password) < MIN_ADMIN_PASSWORD_LENGTH:
@@ -81,7 +80,7 @@ def bootstrap_first_hospital_admin(
         SessionLocal = create_session_factory(engine)
         with SessionLocal() as db:
             hospital = db.execute(
-                select(Hospital).where(Hospital.code == code)
+                select(Hospital).where(func.upper(Hospital.code) == code.upper())
             ).scalar_one_or_none()
             if hospital is None:
                 hospital = Hospital(code=code, name=name)
@@ -100,22 +99,19 @@ def bootstrap_first_hospital_admin(
                     "One-time bootstrap cannot be reused."
                 )
 
-            existing_login = db.execute(
-                select(Doctor).where(
-                    Doctor.hospital_id == hospital.id,
-                    Doctor.hospital_login_id == cleaned_login,
-                )
+            existing_email = db.execute(
+                select(Doctor).where(func.lower(Doctor.email) == normalized_email)
             ).scalar_one_or_none()
-            if existing_login is not None:
+            if existing_email is not None:
                 raise ValueError(
-                    f"Login ID '{cleaned_login}' is already registered under hospital '{code}'."
+                    f"Email '{normalized_email}' is already registered in RetinaGuard."
                 )
 
             admin = Doctor(
                 hospital_id=hospital.id,
-                hospital_login_id=cleaned_login,
+                hospital_login_id=normalized_email,
                 full_name=cleaned_name,
-                email=cleaned_email,
+                email=normalized_email,
                 password_hash=hash_password(password),
                 role="hospital_admin",
                 status="active",
@@ -131,11 +127,10 @@ def _parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="One-time provisioning of the first RetinaGuard hospital_admin account."
     )
-    parser.add_argument("--hospital-code", required=True, help="Unique hospital code (e.g. RG-CLINIC)")
+    parser.add_argument("--hospital-code", required=True, help="Unique hospital code (e.g. ASTER, BMH)")
     parser.add_argument("--hospital-name", required=True, help="Display name of the hospital")
-    parser.add_argument("--login-id", required=True, help="Hospital login ID for the administrator")
+    parser.add_argument("--email", required=True, help="Administrator email address (any valid domain)")
     parser.add_argument("--full-name", required=True, help="Full name of the administrator")
-    parser.add_argument("--email", default=None, help="Optional administrator email")
     parser.add_argument("--database-url", default=None, help="Optional database URL override")
     return parser.parse_args(argv)
 
@@ -154,10 +149,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         hospital_id, admin_id = bootstrap_first_hospital_admin(
             hospital_code=args.hospital_code,
             hospital_name=args.hospital_name,
-            login_id=args.login_id,
+            email=args.email,
             full_name=args.full_name,
             password=password,
-            email=args.email,
             database_url=args.database_url,
         )
     except (BootstrapAlreadyCompletedError, ValueError) as exc:

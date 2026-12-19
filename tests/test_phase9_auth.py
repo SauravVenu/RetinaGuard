@@ -69,9 +69,10 @@ def _seed_hospital_and_admin(
     *,
     hospital_code: str,
     hospital_name: str,
-    admin_login_id: str,
+    admin_email: str,
     admin_password: str,
 ) -> tuple[str, str]:
+    normalized_email = admin_email.strip().lower()
     engine = create_db_engine(db_url)
     init_db_schema(engine)
     SessionLocal = create_session_factory(engine)
@@ -86,9 +87,9 @@ def _seed_hospital_and_admin(
 
         admin = Doctor(
             hospital_id=hospital.id,
-            hospital_login_id=admin_login_id,
+            hospital_login_id=normalized_email,
             full_name=f"Admin {hospital_code}",
-            email=f"admin@{hospital_code.lower()}.example",
+            email=normalized_email,
             password_hash=hash_password(admin_password),
             role="hospital_admin",
             status="active",
@@ -178,7 +179,8 @@ def test_registration_pending_blocking_and_generic_login_errors(tmp_path: Path) 
             "/auth/register",
             json={
                 "full_name": "Dr. Maya Nair",
-                "hospital_id": "DR-NAIR-01",
+                "email": "dr.nair@gmail.com",
+                "hospital_code": "RG-CLINIC",
                 "password": "StrongPassword#1",
             },
         )
@@ -186,7 +188,8 @@ def test_registration_pending_blocking_and_generic_login_errors(tmp_path: Path) 
         reg_body = reg.json()
         assert reg_body["doctor"]["status"] == "pending"
         assert reg_body["doctor"]["role"] == "doctor"
-        assert reg_body["doctor"]["hospital_login_id"] == "DR-NAIR-01"
+        assert reg_body["doctor"]["email"] == "dr.nair@gmail.com"
+        assert reg_body["doctor"]["hospital_login_id"] == "dr.nair@gmail.com"
         assert "password" not in reg_body["doctor"]
 
         # Verify password is stored as Argon2id hash, never plaintext
@@ -194,7 +197,7 @@ def test_registration_pending_blocking_and_generic_login_errors(tmp_path: Path) 
         SessionLocal = create_session_factory(engine)
         with SessionLocal() as db:
             doc = db.execute(
-                select(Doctor).where(Doctor.hospital_login_id == "DR-NAIR-01")
+                select(Doctor).where(Doctor.email == "dr.nair@gmail.com")
             ).scalar_one()
             assert doc.password_hash.startswith("$argon2id$")
             assert "StrongPassword#1" not in doc.password_hash
@@ -205,7 +208,8 @@ def test_registration_pending_blocking_and_generic_login_errors(tmp_path: Path) 
             "/auth/register",
             json={
                 "full_name": "Dr. Maya Nair Duplicate",
-                "hospital_id": "DR-NAIR-01",
+                "email": "DR.NAIR@GMAIL.COM",
+                "hospital_code": "RG-CLINIC",
                 "password": "StrongPassword#1",
             },
         )
@@ -214,7 +218,7 @@ def test_registration_pending_blocking_and_generic_login_errors(tmp_path: Path) 
         # 3. Pending doctor cannot log in -> 403
         pending_login = client.post(
             "/auth/login",
-            json={"hospital_id": "DR-NAIR-01", "password": "StrongPassword#1"},
+            json={"email": "dr.nair@gmail.com", "password": "StrongPassword#1"},
         )
         assert pending_login.status_code == 403
         assert "pending" in pending_login.json()["detail"].lower()
@@ -222,11 +226,11 @@ def test_registration_pending_blocking_and_generic_login_errors(tmp_path: Path) 
         # 4. Wrong password vs nonexistent user -> identical generic 401
         wrong_pw = client.post(
             "/auth/login",
-            json={"hospital_id": "DR-NAIR-01", "password": "WrongPassword#99"},
+            json={"email": "dr.nair@gmail.com", "password": "WrongPassword#99"},
         )
         unknown_user = client.post(
             "/auth/login",
-            json={"hospital_id": "DOES-NOT-EXIST", "password": "WrongPassword#99"},
+            json={"email": "does-not-exist@example.com", "password": "WrongPassword#99"},
         )
         assert wrong_pw.status_code == 401
         assert unknown_user.status_code == 401
@@ -244,14 +248,14 @@ def test_admin_approval_tenant_isolation_cookie_csrf_and_logout_revocation(
             db_url,
             hospital_code="RG-CLINIC",
             hospital_name="RetinaGuard Clinical Center",
-            admin_login_id="ADMIN-A",
+            admin_email="admin-a@rgclinic.example.com",
             admin_password="AdminPasswordA#1",
         )
         _, _ = _seed_hospital_and_admin(
             db_url,
             hospital_code="HOSP-B",
             hospital_name="Metro Eye Hospital",
-            admin_login_id="ADMIN-B",
+            admin_email="admin-b@metroeye.example.com",
             admin_password="AdminPasswordB#1",
         )
 
@@ -260,7 +264,7 @@ def test_admin_approval_tenant_isolation_cookie_csrf_and_logout_revocation(
             "/auth/register",
             json={
                 "full_name": "Dr. Arjun Rao",
-                "hospital_id": "DR-RAO-101",
+                "email": "dr.rao@asterhospital.com",
                 "password": "DoctorPassword#1",
                 "hospital_code": "RG-CLINIC",
             },
@@ -272,9 +276,8 @@ def test_admin_approval_tenant_isolation_cookie_csrf_and_logout_revocation(
         login_b = client.post(
             "/auth/login",
             json={
-                "hospital_id": "ADMIN-B",
+                "email": "admin-b@metroeye.example.com",
                 "password": "AdminPasswordB#1",
-                "hospital_code": "HOSP-B",
             },
         )
         assert login_b.status_code == 200
@@ -298,9 +301,8 @@ def test_admin_approval_tenant_isolation_cookie_csrf_and_logout_revocation(
         login_a = client.post(
             "/auth/login",
             json={
-                "hospital_id": "ADMIN-A",
+                "email": "admin-a@rgclinic.example.com",
                 "password": "AdminPasswordA#1",
-                "hospital_code": "RG-CLINIC",
             },
         )
         assert login_a.status_code == 200
@@ -318,7 +320,7 @@ def test_admin_approval_tenant_isolation_cookie_csrf_and_logout_revocation(
         with doc_client:
             doc_login = doc_client.post(
                 "/auth/login",
-                json={"hospital_id": "DR-RAO-101", "password": "DoctorPassword#1"},
+                json={"email": "dr.rao@asterhospital.com", "password": "DoctorPassword#1"},
             )
             assert doc_login.status_code == 200
             doc_token = doc_login.json()["access_token"]
@@ -330,7 +332,7 @@ def test_admin_approval_tenant_isolation_cookie_csrf_and_logout_revocation(
             # /auth/me works via HttpOnly cookie
             me_cookie = doc_client.get("/auth/me")
             assert me_cookie.status_code == 200
-            assert me_cookie.json()["hospital_login_id"] == "DR-RAO-101"
+            assert me_cookie.json()["email"] == "dr.rao@asterhospital.com"
             assert me_cookie.json()["hospital_code"] == "RG-CLINIC"
 
             # Non-admin doctor cannot access admin endpoints -> 403
@@ -376,7 +378,7 @@ def test_admin_approval_tenant_isolation_cookie_csrf_and_logout_revocation(
 
         disabled_login = client.post(
             "/auth/login",
-            json={"hospital_id": "DR-RAO-101", "password": "DoctorPassword#1"},
+            json={"email": "dr.rao@asterhospital.com", "password": "DoctorPassword#1"},
         )
         assert disabled_login.status_code == 403
         assert "disabled" in disabled_login.json()["detail"].lower()
@@ -390,7 +392,7 @@ def test_expired_and_tampered_jwt_rejected(tmp_path: Path) -> None:
             db_url,
             hospital_code="RG-CLINIC",
             hospital_name="RetinaGuard Clinical Center",
-            admin_login_id="ADMIN-EXP",
+            admin_email="admin-exp@rgclinic.example.com",
             admin_password="AdminPasswordExp#1",
         )
         engine = create_db_engine(db_url)
@@ -429,7 +431,7 @@ def test_protected_predict_endpoint_enforces_authentication(tmp_path: Path) -> N
             db_url,
             hospital_code="RG-CLINIC",
             hospital_name="RetinaGuard Clinical Center",
-            admin_login_id="DR-AUTH-PRED",
+            admin_email="dr.auth.pred@rgclinic.example.com",
             admin_password="DoctorPredict#1",
         )
 
@@ -443,7 +445,7 @@ def test_protected_predict_endpoint_enforces_authentication(tmp_path: Path) -> N
         # Authenticated request -> 200
         login = client.post(
             "/auth/login",
-            json={"hospital_id": "DR-AUTH-PRED", "password": "DoctorPredict#1"},
+            json={"email": "dr.auth.pred@rgclinic.example.com", "password": "DoctorPredict#1"},
         )
         assert login.status_code == 200
         token = login.json()["access_token"]
@@ -554,12 +556,12 @@ def test_production_security_defaults_fail_closed(tmp_path: Path, monkeypatch) -
             db_url,
             hospital_code="RG-CLINIC",
             hospital_name="RetinaGuard Clinical Center",
-            admin_login_id="PROD-ADMIN-1",
+            admin_email="prod.admin1@rgclinic.example.com",
             admin_password="ProdAdminPass#2026",
         )
         login = client.post(
             "/auth/login",
-            json={"hospital_id": "PROD-ADMIN-1", "password": "ProdAdminPass#2026"},
+            json={"email": "prod.admin1@rgclinic.example.com", "password": "ProdAdminPass#2026"},
         )
         assert login.status_code == 200
         cookie_hdr = login.headers.get("set-cookie", "").lower()
@@ -577,7 +579,7 @@ def test_one_time_hospital_admin_bootstrap_cli_and_replay_block(tmp_path: Path) 
         bootstrap_first_hospital_admin(
             hospital_code="HOSP-INIT",
             hospital_name="Initial Clinical Hospital",
-            login_id="BOOT-ADMIN-1",
+            email="boot.admin@example.org",
             full_name="Dr. Initial Admin",
             password="short",
             database_url=db_url,
@@ -587,10 +589,9 @@ def test_one_time_hospital_admin_bootstrap_cli_and_replay_block(tmp_path: Path) 
     hosp_id, admin_id = bootstrap_first_hospital_admin(
         hospital_code="HOSP-INIT",
         hospital_name="Initial Clinical Hospital",
-        login_id="BOOT-ADMIN-1",
+        email="boot.admin@example.org",
         full_name="Dr. Initial Admin",
         password="BootstrapAdmin#2026!",
-        email="boot.admin@example.org",
         database_url=db_url,
     )
     assert hosp_id and admin_id
@@ -600,7 +601,7 @@ def test_one_time_hospital_admin_bootstrap_cli_and_replay_block(tmp_path: Path) 
         bootstrap_first_hospital_admin(
             hospital_code="HOSP-INIT",
             hospital_name="Initial Clinical Hospital",
-            login_id="BOOT-ADMIN-2",
+            email="boot.admin2@example.org",
             full_name="Dr. Second Admin",
             password="AnotherStrongPass#2026!",
             database_url=db_url,
@@ -618,9 +619,8 @@ def test_one_time_hospital_admin_bootstrap_cli_and_replay_block(tmp_path: Path) 
         login = client.post(
             "/auth/login",
             json={
-                "hospital_id": "BOOT-ADMIN-1",
+                "email": "boot.admin@example.org",
                 "password": "BootstrapAdmin#2026!",
-                "hospital_code": "HOSP-INIT",
             },
         )
         assert login.status_code == 200

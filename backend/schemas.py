@@ -5,7 +5,9 @@ from __future__ import annotations
 import math
 from typing import Any, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from backend.auth import normalize_and_validate_email
 
 CANONICAL_DR_GRADE_LABELS: dict[int, str] = {
     0: "No DR",
@@ -91,18 +93,34 @@ class DoctorRegisterRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     full_name: str = Field(..., min_length=2, max_length=200)
-    hospital_id: str = Field(..., min_length=3, max_length=128)
+    email: str = Field(..., min_length=5, max_length=254)
+    hospital_code: str = Field(..., min_length=2, max_length=64)
     password: str = Field(..., min_length=8, max_length=128)
-    email: Optional[str] = Field(default=None, max_length=255)
-    hospital_code: Optional[str] = Field(default=None, max_length=64)
+
+    @field_validator("email")
+    @classmethod
+    def _validate_email(cls, value: str) -> str:
+        return normalize_and_validate_email(value)
+
+    @field_validator("hospital_code")
+    @classmethod
+    def _validate_hospital_code(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Hospital code is required.")
+        return cleaned
 
 
 class DoctorLoginRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    hospital_id: str = Field(..., min_length=2, max_length=128)
+    email: str = Field(..., min_length=5, max_length=254)
     password: str = Field(..., min_length=1, max_length=128)
-    hospital_code: Optional[str] = Field(default=None, max_length=64)
+
+    @field_validator("email")
+    @classmethod
+    def _validate_email(cls, value: str) -> str:
+        return normalize_and_validate_email(value)
 
 
 class DoctorProfileResponse(BaseModel):

@@ -10,9 +10,20 @@
 
 import { API_BASE_URL } from "@/services/api";
 
-const HOSPITAL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._@-]{2,60}$/;
+const EMAIL_ADDRESS_PATTERN =
+  /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+const HOSPITAL_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{1,31}$/;
 const CSRF_HEADER_NAME = "X-Requested-With";
 const CSRF_HEADER_VALUE = "RetinaGuard-Web";
+
+function isValidEmailAddress(email: string): boolean {
+  return (
+    email.length >= 5 &&
+    email.length <= 254 &&
+    !email.includes("..") &&
+    EMAIL_ADDRESS_PATTERN.test(email)
+  );
+}
 
 export interface AuthenticatedDoctor {
   id: string;
@@ -28,13 +39,14 @@ export interface AuthenticatedDoctor {
 }
 
 export interface LoginPayload {
-  hospitalId: string;
+  email: string;
   password: string;
 }
 
 export interface RegisterPayload {
   fullName: string;
-  hospitalId: string;
+  email: string;
+  hospitalCode: string;
   password: string;
   confirmPassword: string;
 }
@@ -65,12 +77,12 @@ async function extractErrorDetail(res: Response, fallback: string): Promise<stri
 }
 
 export async function submitClinicalLogin(payload: LoginPayload): Promise<AuthOutcome> {
-  const hospitalId = payload.hospitalId.trim();
-  if (!hospitalId) {
-    return { ok: false, error: "Enter your Hospital ID." };
+  const email = payload.email.trim().toLowerCase();
+  if (!email) {
+    return { ok: false, error: "Enter your email address." };
   }
-  if (!HOSPITAL_ID_PATTERN.test(hospitalId)) {
-    return { ok: false, error: "Enter a valid Hospital ID." };
+  if (!isValidEmailAddress(email)) {
+    return { ok: false, error: "Enter a valid email address." };
   }
   if (payload.password.length < 8) {
     return { ok: false, error: "Password must be at least 8 characters." };
@@ -85,13 +97,13 @@ export async function submitClinicalLogin(payload: LoginPayload): Promise<AuthOu
         [CSRF_HEADER_NAME]: CSRF_HEADER_VALUE,
       },
       body: JSON.stringify({
-        hospital_id: hospitalId,
+        email,
         password: payload.password,
       }),
     });
 
     if (!res.ok) {
-      const detail = await extractErrorDetail(res, "Invalid Hospital ID or password.");
+      const detail = await extractErrorDetail(res, "Invalid email or password.");
       return { ok: false, error: detail };
     }
 
@@ -116,13 +128,17 @@ export async function submitClinicalRegistration(
   payload: RegisterPayload
 ): Promise<AuthOutcome> {
   const fullName = payload.fullName.trim();
-  const hospitalId = payload.hospitalId.trim();
+  const email = payload.email.trim().toLowerCase();
+  const hospitalCode = payload.hospitalCode.trim();
 
   if (fullName.length < 2) {
     return { ok: false, error: "Enter your full name." };
   }
-  if (!hospitalId || !HOSPITAL_ID_PATTERN.test(hospitalId)) {
-    return { ok: false, error: "Enter a valid Hospital ID." };
+  if (!email || !isValidEmailAddress(email)) {
+    return { ok: false, error: "Enter a valid email address." };
+  }
+  if (!hospitalCode || !HOSPITAL_CODE_PATTERN.test(hospitalCode)) {
+    return { ok: false, error: "Enter a valid Hospital Code." };
   }
   if (payload.password.length < 8) {
     return { ok: false, error: "Password must be at least 8 characters." };
@@ -141,7 +157,8 @@ export async function submitClinicalRegistration(
       },
       body: JSON.stringify({
         full_name: fullName,
-        hospital_id: hospitalId,
+        email,
+        hospital_code: hospitalCode,
         password: payload.password,
       }),
     });

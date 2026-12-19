@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import os
+import re
 import secrets
 from typing import Any, Literal, Optional
 import uuid
@@ -25,6 +26,23 @@ JWT_ALGORITHM = "HS256"
 MIN_JWT_SECRET_LENGTH = 32
 VALID_APP_ENVS = frozenset({"production", "development", "test"})
 VALID_COOKIE_SAMESITE = frozenset({"lax", "none"})
+EMAIL_ADDRESS_PATTERN = re.compile(
+    r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$"
+)
+MAX_EMAIL_LENGTH = 254
+
+
+def normalize_and_validate_email(raw_email: str) -> str:
+    """Trim, lowercase, and validate any RFC-style email address (no domain restriction)."""
+    cleaned = (raw_email or "").strip().lower()
+    if (
+        not cleaned
+        or len(cleaned) > MAX_EMAIL_LENGTH
+        or ".." in cleaned
+        or not EMAIL_ADDRESS_PATTERN.fullmatch(cleaned)
+    ):
+        raise ValueError("Enter a valid email address.")
+    return cleaned
 PLACEHOLDER_JWT_SECRETS = frozenset(
     {
         "replace-with-strong-random-secret",
