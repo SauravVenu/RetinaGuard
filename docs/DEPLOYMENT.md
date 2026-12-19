@@ -18,6 +18,7 @@ Browser (HTTPS)
 ```
 
 - **Companion guides:**
+  - Production Backend Deployment Record: [docs/PRODUCTION_DEPLOYMENT_RECORD.md](PRODUCTION_DEPLOYMENT_RECORD.md)
   - Backend Docker & Render: [docs/DEPLOYMENT_RENDER_DOCKER.md](DEPLOYMENT_RENDER_DOCKER.md)
   - Vercel Frontend & Proxy: [docs/DEPLOYMENT_VERCEL_FRONTEND.md](DEPLOYMENT_VERCEL_FRONTEND.md)
   - Supabase Dev Integration: [docs/SUPABASE_INTEGRATION.md](SUPABASE_INTEGRATION.md)
