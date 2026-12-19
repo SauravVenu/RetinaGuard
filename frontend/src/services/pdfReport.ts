@@ -35,6 +35,9 @@ async function prepareImageForPdf(
 
   return new Promise((resolve, reject) => {
     const img = new window.Image();
+    if (/^https?:\/\//i.test(dataUrl)) {
+      img.crossOrigin = "anonymous";
+    }
     img.onload = () => {
       try {
         const canvas = document.createElement("canvas");
