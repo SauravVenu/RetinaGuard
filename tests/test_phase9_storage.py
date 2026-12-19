@@ -63,13 +63,12 @@ def _create_stepc_app(tmp_path: Path, *, storage_backend=None):
     return app, db_url, storage_dir
 
 
-def _login_bearer(client: TestClient, *, hospital_id: str, password: str, hospital_code: str) -> str:
+def _login_bearer(client: TestClient, *, email: str, password: str) -> str:
     resp = client.post(
         "/auth/login",
         json={
-            "hospital_id": hospital_id,
+            "email": email,
             "password": password,
-            "hospital_code": hospital_code,
         },
     )
     assert resp.status_code == 200, resp.text
@@ -167,7 +166,7 @@ def test_private_storage_upload_signed_url_pdf_archiving_and_cross_hospital_isol
         hosp_a_id, _ = bootstrap_first_hospital_admin(
             hospital_code="RG-CLINIC",
             hospital_name="Hospital Alpha",
-            login_id="ADMIN-ST-A",
+            email="admin-st-a@alpha.example.com",
             full_name="Admin Storage A",
             password="AdminStorageA#2026!",
             database_url=db_url,
@@ -175,17 +174,17 @@ def test_private_storage_upload_signed_url_pdf_archiving_and_cross_hospital_isol
         bootstrap_first_hospital_admin(
             hospital_code="HOSP-B",
             hospital_name="Hospital Beta",
-            login_id="ADMIN-ST-B",
+            email="admin-st-b@beta.example.com",
             full_name="Admin Storage B",
             password="AdminStorageB#2026!",
             database_url=db_url,
         )
 
         token_a = _login_bearer(
-            client, hospital_id="ADMIN-ST-A", password="AdminStorageA#2026!", hospital_code="RG-CLINIC"
+            client, email="admin-st-a@alpha.example.com", password="AdminStorageA#2026!"
         )
         token_b = _login_bearer(
-            client, hospital_id="ADMIN-ST-B", password="AdminStorageB#2026!", hospital_code="HOSP-B"
+            client, email="admin-st-b@beta.example.com", password="AdminStorageB#2026!"
         )
         headers_a = {"Authorization": f"Bearer {token_a}"}
         headers_b = {"Authorization": f"Bearer {token_b}"}
@@ -298,9 +297,8 @@ def test_private_storage_upload_signed_url_pdf_archiving_and_cross_hospital_isol
                 cookie_client.post(
                     "/auth/login",
                     json={
-                        "hospital_id": "ADMIN-ST-A",
+                        "email": "admin-st-a@alpha.example.com",
                         "password": "AdminStorageA#2026!",
-                        "hospital_code": "RG-CLINIC",
                     },
                 ).status_code
                 == 200
@@ -346,13 +344,13 @@ def test_atomic_orphan_cleanup_on_upload_and_db_failure(tmp_path: Path, monkeypa
         bootstrap_first_hospital_admin(
             hospital_code="RG-CLINIC",
             hospital_name="Hospital Alpha",
-            login_id="ADMIN-CLEAN",
+            email="admin-clean@alpha.example.com",
             full_name="Admin Clean",
             password="AdminCleanPass#2026!",
             database_url=db_url,
         )
         token = _login_bearer(
-            client, hospital_id="ADMIN-CLEAN", password="AdminCleanPass#2026!", hospital_code="RG-CLINIC"
+            client, email="admin-clean@alpha.example.com", password="AdminCleanPass#2026!"
         )
         headers = {"Authorization": f"Bearer {token}"}
         pat = client.post(
@@ -597,13 +595,13 @@ def test_exact_artifact_ownership_and_confused_deputy_prevention(tmp_path: Path)
         hosp_id, _ = bootstrap_first_hospital_admin(
             hospital_code="RG-CLINIC",
             hospital_name="Hospital Alpha",
-            login_id="ADMIN-CD",
+            email="admin-cd@alpha.example.com",
             full_name="Admin CD",
             password="AdminCdPass#2026!",
             database_url=db_url,
         )
         token = _login_bearer(
-            client, hospital_id="ADMIN-CD", password="AdminCdPass#2026!", hospital_code="RG-CLINIC"
+            client, email="admin-cd@alpha.example.com", password="AdminCdPass#2026!"
         )
         headers = {"Authorization": f"Bearer {token}"}
         pat = client.post(
@@ -657,13 +655,13 @@ def test_versioned_pdf_replacement_rollback_and_sanitized_cleanup_logging(
         bootstrap_first_hospital_admin(
             hospital_code="RG-CLINIC",
             hospital_name="Hospital Alpha",
-            login_id="ADMIN-REP",
+            email="admin-rep@alpha.example.com",
             full_name="Admin Rep",
             password="AdminRepPass#2026!",
             database_url=db_url,
         )
         token = _login_bearer(
-            client, hospital_id="ADMIN-REP", password="AdminRepPass#2026!", hospital_code="RG-CLINIC"
+            client, email="admin-rep@alpha.example.com", password="AdminRepPass#2026!"
         )
         headers = {"Authorization": f"Bearer {token}"}
         pat = client.post(

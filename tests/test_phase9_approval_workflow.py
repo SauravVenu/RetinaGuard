@@ -30,13 +30,12 @@ def _create_stepd_app(tmp_path: Path):
     return app, db_url
 
 
-def _login_bearer(client: TestClient, *, hospital_id: str, password: str, hospital_code: str) -> str:
+def _login_bearer(client: TestClient, *, email: str, password: str) -> str:
     resp = client.post(
         "/auth/login",
         json={
-            "hospital_id": hospital_id,
+            "email": email,
             "password": password,
-            "hospital_code": hospital_code,
         },
     )
     assert resp.status_code == 200, resp.text
@@ -93,7 +92,7 @@ def test_hospital_admin_approval_rejection_transitions_and_isolation(tmp_path: P
         _, admin_a_id = bootstrap_first_hospital_admin(
             hospital_code="RG-CLINIC",
             hospital_name="Hospital Alpha",
-            login_id="ADMIN-D-A",
+            email="admin-d-a@alpha.example.com",
             full_name="Dr. Admin Alpha",
             password="AdminAlphaPass#2026!",
             database_url=db_url,
@@ -101,7 +100,7 @@ def test_hospital_admin_approval_rejection_transitions_and_isolation(tmp_path: P
         bootstrap_first_hospital_admin(
             hospital_code="HOSP-B",
             hospital_name="Hospital Beta",
-            login_id="ADMIN-D-B",
+            email="admin-d-b@beta.example.com",
             full_name="Dr. Admin Beta",
             password="AdminBetaPass#2026!",
             database_url=db_url,
@@ -113,7 +112,8 @@ def test_hospital_admin_approval_rejection_transitions_and_isolation(tmp_path: P
                 "/auth/register",
                 json={
                     "full_name": "Dr. Escalation",
-                    "hospital_id": "DR-ESC-01",
+                    "email": "dr-esc-01@alpha.example.com",
+                    "hospital_code": "RG-CLINIC",
                     "password": "DoctorPassword#1",
                     "role": "hospital_admin",
                 },
@@ -125,7 +125,8 @@ def test_hospital_admin_approval_rejection_transitions_and_isolation(tmp_path: P
                 "/auth/register",
                 json={
                     "full_name": "Dr. Escalation",
-                    "hospital_id": "DR-ESC-02",
+                    "email": "dr-esc-02@alpha.example.com",
+                    "hospital_code": "RG-CLINIC",
                     "password": "DoctorPassword#1",
                     "status": "active",
                 },
@@ -138,7 +139,7 @@ def test_hospital_admin_approval_rejection_transitions_and_isolation(tmp_path: P
             "/auth/register",
             json={
                 "full_name": "Dr. Approved Candidate",
-                "hospital_id": "DR-APP-01",
+                "email": "dr-app-01@gmail.com",
                 "password": "DoctorPassword#1",
                 "hospital_code": "RG-CLINIC",
             },
@@ -152,7 +153,7 @@ def test_hospital_admin_approval_rejection_transitions_and_isolation(tmp_path: P
             "/auth/register",
             json={
                 "full_name": "Dr. Rejected Candidate",
-                "hospital_id": "DR-REJ-01",
+                "email": "dr-rej-01@yahoo.com",
                 "password": "DoctorPassword#1",
                 "hospital_code": "RG-CLINIC",
             },
@@ -165,19 +166,18 @@ def test_hospital_admin_approval_rejection_transitions_and_isolation(tmp_path: P
             client.post(
                 "/auth/login",
                 json={
-                    "hospital_id": "DR-APP-01",
+                    "email": "dr-app-01@gmail.com",
                     "password": "DoctorPassword#1",
-                    "hospital_code": "RG-CLINIC",
                 },
             ).status_code
             == 403
         )
 
         token_a = _login_bearer(
-            client, hospital_id="ADMIN-D-A", password="AdminAlphaPass#2026!", hospital_code="RG-CLINIC"
+            client, email="admin-d-a@alpha.example.com", password="AdminAlphaPass#2026!"
         )
         token_b = _login_bearer(
-            client, hospital_id="ADMIN-D-B", password="AdminBetaPass#2026!", hospital_code="HOSP-B"
+            client, email="admin-d-b@beta.example.com", password="AdminBetaPass#2026!"
         )
         headers_a = {"Authorization": f"Bearer {token_a}"}
         headers_b = {"Authorization": f"Bearer {token_b}"}
@@ -227,7 +227,7 @@ def test_hospital_admin_approval_rejection_transitions_and_isolation(tmp_path: P
         )
 
         doc_token = _login_bearer(
-            client, hospital_id="DR-APP-01", password="DoctorPassword#1", hospital_code="RG-CLINIC"
+            client, email="dr-app-01@gmail.com", password="DoctorPassword#1"
         )
         doc_headers = {"Authorization": f"Bearer {doc_token}"}
         assert client.get("/patients", headers=doc_headers).status_code == 200
@@ -247,9 +247,8 @@ def test_hospital_admin_approval_rejection_transitions_and_isolation(tmp_path: P
             client.post(
                 "/auth/login",
                 json={
-                    "hospital_id": "DR-REJ-01",
+                    "email": "dr-rej-01@yahoo.com",
                     "password": "DoctorPassword#1",
-                    "hospital_code": "RG-CLINIC",
                 },
             ).status_code
             == 403

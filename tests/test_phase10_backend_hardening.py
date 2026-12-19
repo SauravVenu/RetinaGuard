@@ -160,7 +160,7 @@ def test_rate_limiting_enforces_429_retry_after_and_proxy_trust(tmp_path: Path) 
         storage_dir=str(tmp_path / "rl_storage"),
     )
     with TestClient(app) as client:
-        login_payload = {"hospital_id": "DOC-UNKNOWN", "password": "WrongPassword123!"}
+        login_payload = {"email": "unknown@example.com", "password": "WrongPassword123!"}
         r1 = client.post("/auth/login", json=login_payload, headers={"X-Forwarded-For": "1.1.1.1"})
         r2 = client.post("/auth/login", json=login_payload, headers={"X-Forwarded-For": "2.2.2.2"})
         r3 = client.post("/auth/login", json=login_payload, headers={"X-Forwarded-For": "3.3.3.3"})
@@ -173,7 +173,8 @@ def test_rate_limiting_enforces_429_retry_after_and_proxy_trust(tmp_path: Path) 
         # /auth/register limit (1/60)
         reg_payload = {
             "full_name": "Dr. Rate Limit",
-            "hospital_id": "RL-DOC-1",
+            "email": "ratelimit@example.com",
+            "hospital_code": "RG-CLINIC",
             "password": "StrongPassword#123",
         }
         reg1 = client.post("/auth/register", json=reg_payload)
@@ -203,7 +204,7 @@ def test_rate_limiting_enforces_429_retry_after_and_proxy_trust(tmp_path: Path) 
         storage_dir=str(tmp_path / "rl_storage2"),
     )
     with TestClient(app_trusted) as client:
-        login_payload = {"hospital_id": "DOC-UNKNOWN", "password": "WrongPassword123!"}
+        login_payload = {"email": "unknown@example.com", "password": "WrongPassword123!"}
         assert client.post("/auth/login", json=login_payload, headers={"X-Forwarded-For": "10.0.0.1"}).status_code == 401
         assert client.post("/auth/login", json=login_payload, headers={"X-Forwarded-For": "10.0.0.2"}).status_code == 401
         assert client.post("/auth/login", json=login_payload, headers={"X-Forwarded-For": "10.0.0.1"}).status_code == 429
@@ -220,7 +221,7 @@ def test_rate_limiting_enforces_429_retry_after_and_proxy_trust(tmp_path: Path) 
         storage_dir=str(tmp_path / "rl_storage3"),
     )
     with TestClient(app_test_default) as client:
-        login_payload = {"hospital_id": "DOC-UNKNOWN", "password": "WrongPassword123!"}
+        login_payload = {"email": "unknown@example.com", "password": "WrongPassword123!"}
         assert client.post("/auth/login", json=login_payload).status_code == 401
         assert client.post("/auth/login", json=login_payload).status_code == 401
 

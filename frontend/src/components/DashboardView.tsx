@@ -227,7 +227,7 @@ export function DashboardView() {
               <thead>
                 <tr>
                   <th>Name</th>
-                  <th>Hospital ID</th>
+                  <th>Email</th>
                   <th>Role</th>
                   <th>Status</th>
                   <th>Registered</th>
@@ -241,7 +241,7 @@ export function DashboardView() {
                   return (
                     <tr key={doc.id}>
                       <td>{doc.full_name}</td>
-                      <td className="rg-mono">{doc.hospital_login_id}</td>
+                      <td className="rg-mono">{doc.email || doc.hospital_login_id}</td>
                       <td>{doc.role === "hospital_admin" ? "Hospital Admin" : "Doctor"}</td>
                       <td style={{ textTransform: "capitalize" }}>{doc.status}</td>
                       <td>{formatShortTime(doc.created_at)}</td>
