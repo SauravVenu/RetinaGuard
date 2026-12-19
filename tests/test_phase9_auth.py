@@ -178,7 +178,8 @@ def test_registration_pending_blocking_and_generic_login_errors(tmp_path: Path) 
             "/auth/register",
             json={
                 "full_name": "Dr. Maya Nair",
-                "hospital_id": "DR-NAIR-01",
+                "doctor_id": "DR-NAIR-01",
+                "hospital_code": "RG-CLINIC",
                 "password": "StrongPassword#1",
             },
         )
@@ -205,7 +206,8 @@ def test_registration_pending_blocking_and_generic_login_errors(tmp_path: Path) 
             "/auth/register",
             json={
                 "full_name": "Dr. Maya Nair Duplicate",
-                "hospital_id": "DR-NAIR-01",
+                "doctor_id": "DR-NAIR-01",
+                "hospital_code": "RG-CLINIC",
                 "password": "StrongPassword#1",
             },
         )
@@ -214,7 +216,7 @@ def test_registration_pending_blocking_and_generic_login_errors(tmp_path: Path) 
         # 3. Pending doctor cannot log in -> 403
         pending_login = client.post(
             "/auth/login",
-            json={"hospital_id": "DR-NAIR-01", "password": "StrongPassword#1"},
+            json={"doctor_id": "DR-NAIR-01", "password": "StrongPassword#1"},
         )
         assert pending_login.status_code == 403
         assert "pending" in pending_login.json()["detail"].lower()
@@ -222,11 +224,11 @@ def test_registration_pending_blocking_and_generic_login_errors(tmp_path: Path) 
         # 4. Wrong password vs nonexistent user -> identical generic 401
         wrong_pw = client.post(
             "/auth/login",
-            json={"hospital_id": "DR-NAIR-01", "password": "WrongPassword#99"},
+            json={"doctor_id": "DR-NAIR-01", "password": "WrongPassword#99"},
         )
         unknown_user = client.post(
             "/auth/login",
-            json={"hospital_id": "DOES-NOT-EXIST", "password": "WrongPassword#99"},
+            json={"doctor_id": "DOES-NOT-EXIST", "password": "WrongPassword#99"},
         )
         assert wrong_pw.status_code == 401
         assert unknown_user.status_code == 401
@@ -260,7 +262,7 @@ def test_admin_approval_tenant_isolation_cookie_csrf_and_logout_revocation(
             "/auth/register",
             json={
                 "full_name": "Dr. Arjun Rao",
-                "hospital_id": "DR-RAO-101",
+                "doctor_id": "DR-RAO-101",
                 "password": "DoctorPassword#1",
                 "hospital_code": "RG-CLINIC",
             },
@@ -272,9 +274,8 @@ def test_admin_approval_tenant_isolation_cookie_csrf_and_logout_revocation(
         login_b = client.post(
             "/auth/login",
             json={
-                "hospital_id": "ADMIN-B",
+                "doctor_id": "ADMIN-B",
                 "password": "AdminPasswordB#1",
-                "hospital_code": "HOSP-B",
             },
         )
         assert login_b.status_code == 200
@@ -298,9 +299,8 @@ def test_admin_approval_tenant_isolation_cookie_csrf_and_logout_revocation(
         login_a = client.post(
             "/auth/login",
             json={
-                "hospital_id": "ADMIN-A",
+                "doctor_id": "ADMIN-A",
                 "password": "AdminPasswordA#1",
-                "hospital_code": "RG-CLINIC",
             },
         )
         assert login_a.status_code == 200
@@ -318,7 +318,7 @@ def test_admin_approval_tenant_isolation_cookie_csrf_and_logout_revocation(
         with doc_client:
             doc_login = doc_client.post(
                 "/auth/login",
-                json={"hospital_id": "DR-RAO-101", "password": "DoctorPassword#1"},
+                json={"doctor_id": "DR-RAO-101", "password": "DoctorPassword#1"},
             )
             assert doc_login.status_code == 200
             doc_token = doc_login.json()["access_token"]
@@ -376,7 +376,7 @@ def test_admin_approval_tenant_isolation_cookie_csrf_and_logout_revocation(
 
         disabled_login = client.post(
             "/auth/login",
-            json={"hospital_id": "DR-RAO-101", "password": "DoctorPassword#1"},
+            json={"doctor_id": "DR-RAO-101", "password": "DoctorPassword#1"},
         )
         assert disabled_login.status_code == 403
         assert "disabled" in disabled_login.json()["detail"].lower()
@@ -443,7 +443,7 @@ def test_protected_predict_endpoint_enforces_authentication(tmp_path: Path) -> N
         # Authenticated request -> 200
         login = client.post(
             "/auth/login",
-            json={"hospital_id": "DR-AUTH-PRED", "password": "DoctorPredict#1"},
+            json={"doctor_id": "DR-AUTH-PRED", "password": "DoctorPredict#1"},
         )
         assert login.status_code == 200
         token = login.json()["access_token"]
@@ -559,7 +559,7 @@ def test_production_security_defaults_fail_closed(tmp_path: Path, monkeypatch) -
         )
         login = client.post(
             "/auth/login",
-            json={"hospital_id": "PROD-ADMIN-1", "password": "ProdAdminPass#2026"},
+            json={"doctor_id": "PROD-ADMIN-1", "password": "ProdAdminPass#2026"},
         )
         assert login.status_code == 200
         cookie_hdr = login.headers.get("set-cookie", "").lower()
@@ -618,9 +618,8 @@ def test_one_time_hospital_admin_bootstrap_cli_and_replay_block(tmp_path: Path) 
         login = client.post(
             "/auth/login",
             json={
-                "hospital_id": "BOOT-ADMIN-1",
+                "doctor_id": "BOOT-ADMIN-1",
                 "password": "BootstrapAdmin#2026!",
-                "hospital_code": "HOSP-INIT",
             },
         )
         assert login.status_code == 200

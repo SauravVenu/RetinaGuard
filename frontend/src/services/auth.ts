@@ -10,7 +10,8 @@
 
 import { API_BASE_URL } from "@/services/api";
 
-const HOSPITAL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._@-]{2,60}$/;
+const DOCTOR_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{2,60}$/;
+const HOSPITAL_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{1,31}$/;
 const CSRF_HEADER_NAME = "X-Requested-With";
 const CSRF_HEADER_VALUE = "RetinaGuard-Web";
 
@@ -28,13 +29,14 @@ export interface AuthenticatedDoctor {
 }
 
 export interface LoginPayload {
-  hospitalId: string;
+  doctorId: string;
   password: string;
 }
 
 export interface RegisterPayload {
   fullName: string;
-  hospitalId: string;
+  doctorId: string;
+  hospitalCode: string;
   password: string;
   confirmPassword: string;
 }
@@ -65,12 +67,15 @@ async function extractErrorDetail(res: Response, fallback: string): Promise<stri
 }
 
 export async function submitClinicalLogin(payload: LoginPayload): Promise<AuthOutcome> {
-  const hospitalId = payload.hospitalId.trim();
-  if (!hospitalId) {
-    return { ok: false, error: "Enter your Hospital ID." };
+  const doctorId = payload.doctorId.trim().toUpperCase();
+  if (!doctorId) {
+    return { ok: false, error: "Enter your Doctor ID." };
   }
-  if (!HOSPITAL_ID_PATTERN.test(hospitalId)) {
-    return { ok: false, error: "Enter a valid Hospital ID." };
+  if (!DOCTOR_ID_PATTERN.test(doctorId)) {
+    return {
+      ok: false,
+      error: "Enter a valid Doctor ID (3-61 characters: letters, digits, '.', '_', or '-').",
+    };
   }
   if (payload.password.length < 8) {
     return { ok: false, error: "Password must be at least 8 characters." };
@@ -85,13 +90,13 @@ export async function submitClinicalLogin(payload: LoginPayload): Promise<AuthOu
         [CSRF_HEADER_NAME]: CSRF_HEADER_VALUE,
       },
       body: JSON.stringify({
-        hospital_id: hospitalId,
+        doctor_id: doctorId,
         password: payload.password,
       }),
     });
 
     if (!res.ok) {
-      const detail = await extractErrorDetail(res, "Invalid Hospital ID or password.");
+      const detail = await extractErrorDetail(res, "Invalid Doctor ID or password.");
       return { ok: false, error: detail };
     }
 
@@ -116,13 +121,23 @@ export async function submitClinicalRegistration(
   payload: RegisterPayload
 ): Promise<AuthOutcome> {
   const fullName = payload.fullName.trim();
-  const hospitalId = payload.hospitalId.trim();
+  const doctorId = payload.doctorId.trim().toUpperCase();
+  const hospitalCode = payload.hospitalCode.trim().toUpperCase();
 
   if (fullName.length < 2) {
     return { ok: false, error: "Enter your full name." };
   }
-  if (!hospitalId || !HOSPITAL_ID_PATTERN.test(hospitalId)) {
-    return { ok: false, error: "Enter a valid Hospital ID." };
+  if (!doctorId || !DOCTOR_ID_PATTERN.test(doctorId)) {
+    return {
+      ok: false,
+      error: "Enter a valid Doctor ID (3-61 characters: letters, digits, '.', '_', or '-').",
+    };
+  }
+  if (!hospitalCode || !HOSPITAL_CODE_PATTERN.test(hospitalCode)) {
+    return {
+      ok: false,
+      error: "Enter a valid Hospital Code (2-32 characters: letters, digits, '.', '_', or '-').",
+    };
   }
   if (payload.password.length < 8) {
     return { ok: false, error: "Password must be at least 8 characters." };
@@ -141,7 +156,8 @@ export async function submitClinicalRegistration(
       },
       body: JSON.stringify({
         full_name: fullName,
-        hospital_id: hospitalId,
+        doctor_id: doctorId,
+        hospital_code: hospitalCode,
         password: payload.password,
       }),
     });

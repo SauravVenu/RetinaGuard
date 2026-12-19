@@ -24,13 +24,14 @@ export function HomeAuthView() {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Login state (passwords cleared immediately after submit; never persisted)
-  const [hospitalId, setHospitalId] = useState("");
+  const [doctorId, setDoctorId] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
   // Sign-up state
   const [fullName, setFullName] = useState("");
-  const [signupHospitalId, setSignupHospitalId] = useState("");
+  const [signupDoctorId, setSignupDoctorId] = useState("");
+  const [hospitalCode, setHospitalCode] = useState("");
   const [signupPassword, setSignupPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showSignupPassword, setShowSignupPassword] = useState(false);
@@ -65,7 +66,7 @@ export function HomeAuthView() {
     setStatusMsg(null);
     setIsSubmitting(true);
 
-    const outcome = await submitClinicalLogin({ hospitalId, password });
+    const outcome = await submitClinicalLogin({ doctorId, password });
     setPassword("");
     setIsSubmitting(false);
 
@@ -85,7 +86,8 @@ export function HomeAuthView() {
 
     const outcome = await submitClinicalRegistration({
       fullName,
-      hospitalId: signupHospitalId,
+      doctorId: signupDoctorId,
+      hospitalCode,
       password: signupPassword,
       confirmPassword,
     });
@@ -98,9 +100,10 @@ export function HomeAuthView() {
       return;
     }
 
-    setHospitalId(outcome.doctor?.hospital_login_id || signupHospitalId.trim());
+    setDoctorId(outcome.doctor?.hospital_login_id || signupDoctorId.trim().toUpperCase());
     setFullName("");
-    setSignupHospitalId("");
+    setSignupDoctorId("");
+    setHospitalCode("");
     setMode("login");
     setStatusMsg(
       outcome.message ||
@@ -152,15 +155,15 @@ export function HomeAuthView() {
           {mode === "login" ? (
             <form onSubmit={handleLogin} noValidate className="rg-login-form">
               <div className="rg-input-group">
-                <label htmlFor="hospital-id">Hospital ID</label>
+                <label htmlFor="doctor-id">Doctor ID</label>
                 <input
-                  id="hospital-id"
-                  name="hospitalId"
+                  id="doctor-id"
+                  name="doctorId"
                   type="text"
                   autoComplete="username"
-                  placeholder="Enter your Hospital ID"
-                  value={hospitalId}
-                  onChange={(e) => setHospitalId(e.target.value)}
+                  placeholder="Enter your Doctor ID (e.g. SV1234)"
+                  value={doctorId}
+                  onChange={(e) => setDoctorId(e.target.value)}
                   required
                 />
               </div>
@@ -225,15 +228,29 @@ export function HomeAuthView() {
               </div>
 
               <div className="rg-input-group">
-                <label htmlFor="signup-hospital-id">Hospital ID</label>
+                <label htmlFor="signup-doctor-id">Doctor ID</label>
                 <input
-                  id="signup-hospital-id"
-                  name="signupHospitalId"
+                  id="signup-doctor-id"
+                  name="signupDoctorId"
                   type="text"
                   autoComplete="username"
-                  placeholder="Enter your Hospital ID"
-                  value={signupHospitalId}
-                  onChange={(e) => setSignupHospitalId(e.target.value)}
+                  placeholder="Choose a unique Doctor ID (e.g. SV1234)"
+                  value={signupDoctorId}
+                  onChange={(e) => setSignupDoctorId(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div className="rg-input-group">
+                <label htmlFor="signup-hospital-code">Hospital Code</label>
+                <input
+                  id="signup-hospital-code"
+                  name="hospitalCode"
+                  type="text"
+                  autoComplete="organization"
+                  placeholder="Enter your hospital code (e.g. ASTER)"
+                  value={hospitalCode}
+                  onChange={(e) => setHospitalCode(e.target.value)}
                   required
                 />
               </div>

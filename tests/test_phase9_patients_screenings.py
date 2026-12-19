@@ -44,13 +44,13 @@ def _create_stepb_app(tmp_path: Path):
     return app, db_url
 
 
-def _login_bearer(client: TestClient, *, hospital_id: str, password: str, hospital_code: str) -> str:
+def _login_bearer(client: TestClient, *, hospital_id: str, password: str, hospital_code: str = "") -> str:
+    del hospital_code
     resp = client.post(
         "/auth/login",
         json={
-            "hospital_id": hospital_id,
+            "doctor_id": hospital_id,
             "password": password,
-            "hospital_code": hospital_code,
         },
     )
     assert resp.status_code == 200, resp.text
@@ -145,7 +145,7 @@ def test_patient_crud_validation_search_and_unauthorized_rejection(tmp_path: Pat
             "/auth/register",
             json={
                 "full_name": "Dr. Priya Menon",
-                "hospital_id": "DR-MENON-01",
+                "doctor_id": "DR-MENON-01",
                 "password": "DoctorPassword#2026",
                 "hospital_code": "RG-CLINIC",
             },
@@ -627,9 +627,8 @@ def test_csrf_pending_disabled_doctors_reference_retry_and_predict_rollback(
         login_resp = client.post(
             "/auth/login",
             json={
-                "hospital_id": "ADMIN-CSRF",
+                "doctor_id": "ADMIN-CSRF",
                 "password": "AdminCsrfPass#2026!",
-                "hospital_code": "RG-CLINIC",
             },
         )
         assert login_resp.status_code == 200
@@ -683,7 +682,7 @@ def test_csrf_pending_disabled_doctors_reference_retry_and_predict_rollback(
             "/auth/register",
             json={
                 "full_name": "Dr. Pending Doc",
-                "hospital_id": "DR-PEND-1",
+                "doctor_id": "DR-PEND-1",
                 "password": "PendingPassword#1",
                 "hospital_code": "RG-CLINIC",
             },

@@ -227,7 +227,7 @@ export function DashboardView() {
               <thead>
                 <tr>
                   <th>Name</th>
-                  <th>Hospital ID</th>
+                  <th>Doctor ID</th>
                   <th>Role</th>
                   <th>Status</th>
                   <th>Registered</th>

@@ -30,13 +30,13 @@ def _create_stepd_app(tmp_path: Path):
     return app, db_url
 
 
-def _login_bearer(client: TestClient, *, hospital_id: str, password: str, hospital_code: str) -> str:
+def _login_bearer(client: TestClient, *, hospital_id: str, password: str, hospital_code: str = "") -> str:
+    del hospital_code  # Hospital identity is derived from the authenticated Doctor ID record
     resp = client.post(
         "/auth/login",
         json={
-            "hospital_id": hospital_id,
+            "doctor_id": hospital_id,
             "password": password,
-            "hospital_code": hospital_code,
         },
     )
     assert resp.status_code == 200, resp.text
@@ -113,7 +113,8 @@ def test_hospital_admin_approval_rejection_transitions_and_isolation(tmp_path: P
                 "/auth/register",
                 json={
                     "full_name": "Dr. Escalation",
-                    "hospital_id": "DR-ESC-01",
+                    "doctor_id": "DR-ESC-01",
+                    "hospital_code": "RG-CLINIC",
                     "password": "DoctorPassword#1",
                     "role": "hospital_admin",
                 },
@@ -125,7 +126,8 @@ def test_hospital_admin_approval_rejection_transitions_and_isolation(tmp_path: P
                 "/auth/register",
                 json={
                     "full_name": "Dr. Escalation",
-                    "hospital_id": "DR-ESC-02",
+                    "doctor_id": "DR-ESC-02",
+                    "hospital_code": "RG-CLINIC",
                     "password": "DoctorPassword#1",
                     "status": "active",
                 },
@@ -138,7 +140,7 @@ def test_hospital_admin_approval_rejection_transitions_and_isolation(tmp_path: P
             "/auth/register",
             json={
                 "full_name": "Dr. Approved Candidate",
-                "hospital_id": "DR-APP-01",
+                "doctor_id": "DR-APP-01",
                 "password": "DoctorPassword#1",
                 "hospital_code": "RG-CLINIC",
             },
@@ -152,7 +154,7 @@ def test_hospital_admin_approval_rejection_transitions_and_isolation(tmp_path: P
             "/auth/register",
             json={
                 "full_name": "Dr. Rejected Candidate",
-                "hospital_id": "DR-REJ-01",
+                "doctor_id": "DR-REJ-01",
                 "password": "DoctorPassword#1",
                 "hospital_code": "RG-CLINIC",
             },
@@ -165,9 +167,8 @@ def test_hospital_admin_approval_rejection_transitions_and_isolation(tmp_path: P
             client.post(
                 "/auth/login",
                 json={
-                    "hospital_id": "DR-APP-01",
+                    "doctor_id": "DR-APP-01",
                     "password": "DoctorPassword#1",
-                    "hospital_code": "RG-CLINIC",
                 },
             ).status_code
             == 403
@@ -247,9 +248,8 @@ def test_hospital_admin_approval_rejection_transitions_and_isolation(tmp_path: P
             client.post(
                 "/auth/login",
                 json={
-                    "hospital_id": "DR-REJ-01",
+                    "doctor_id": "DR-REJ-01",
                     "password": "DoctorPassword#1",
-                    "hospital_code": "RG-CLINIC",
                 },
             ).status_code
             == 403

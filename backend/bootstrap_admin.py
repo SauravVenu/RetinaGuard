@@ -26,12 +26,14 @@ from typing import Optional
 
 from sqlalchemy import func, select
 
-from backend.auth import hash_password
+from backend.auth import (
+    hash_password,
+    normalize_and_validate_doctor_id,
+    normalize_and_validate_hospital_code,
+)
 from backend.db import create_db_engine, create_session_factory, init_db_schema
 from backend.models import Doctor, Hospital
 
-HOSPITAL_CODE_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,31}$")
-LOGIN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{2,60}$")
 MIN_ADMIN_PASSWORD_LENGTH = 12
 
 
@@ -54,20 +56,14 @@ def bootstrap_first_hospital_admin(
     Returns ``(hospital_id, admin_doctor_id)`` on success.
     Raises ``BootstrapAlreadyCompletedError`` if the hospital already has an admin.
     """
-    code = hospital_code.strip()
+    code = normalize_and_validate_hospital_code(hospital_code)
     name = hospital_name.strip()
-    cleaned_login = login_id.strip()
+    cleaned_login = normalize_and_validate_doctor_id(login_id)
     cleaned_name = full_name.strip()
     cleaned_email = email.strip().lower() if email and email.strip() else None
 
-    if not HOSPITAL_CODE_PATTERN.match(code):
-        raise ValueError(
-            "Invalid hospital_code format (2-32 chars, letters/digits/._-, starting with alphanumeric)."
-        )
     if len(name) < 2:
         raise ValueError("hospital_name must be at least 2 characters.")
-    if not LOGIN_ID_PATTERN.match(cleaned_login):
-        raise ValueError("Invalid login_id format.")
     if len(cleaned_name) < 2:
         raise ValueError("full_name must be at least 2 characters.")
     if not password or len(password) < MIN_ADMIN_PASSWORD_LENGTH:
@@ -81,7 +77,7 @@ def bootstrap_first_hospital_admin(
         SessionLocal = create_session_factory(engine)
         with SessionLocal() as db:
             hospital = db.execute(
-                select(Hospital).where(Hospital.code == code)
+                select(Hospital).where(func.upper(Hospital.code) == code)
             ).scalar_one_or_none()
             if hospital is None:
                 hospital = Hospital(code=code, name=name)
@@ -102,13 +98,12 @@ def bootstrap_first_hospital_admin(
 
             existing_login = db.execute(
                 select(Doctor).where(
-                    Doctor.hospital_id == hospital.id,
-                    Doctor.hospital_login_id == cleaned_login,
+                    func.lower(Doctor.hospital_login_id) == cleaned_login.lower(),
                 )
             ).scalar_one_or_none()
             if existing_login is not None:
                 raise ValueError(
-                    f"Login ID '{cleaned_login}' is already registered under hospital '{code}'."
+                    f"Doctor ID '{cleaned_login}' is already registered."
                 )
 
             admin = Doctor(
@@ -133,7 +128,13 @@ def _parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     )
     parser.add_argument("--hospital-code", required=True, help="Unique hospital code (e.g. RG-CLINIC)")
     parser.add_argument("--hospital-name", required=True, help="Display name of the hospital")
-    parser.add_argument("--login-id", required=True, help="Hospital login ID for the administrator")
+    parser.add_argument(
+        "--doctor-id",
+        "--login-id",
+        dest="login_id",
+        required=True,
+        help="Globally unique Doctor ID for the administrator (e.g. ADMIN-ASTER)",
+    )
     parser.add_argument("--full-name", required=True, help="Full name of the administrator")
     parser.add_argument("--email", default=None, help="Optional administrator email")
     parser.add_argument("--database-url", default=None, help="Optional database URL override")

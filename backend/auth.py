@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import os
+import re
 import secrets
 from typing import Any, Literal, Optional
 import uuid
@@ -37,6 +38,28 @@ PLACEHOLDER_JWT_SECRETS = frozenset(
 
 _PASSWORD_HASHER = PasswordHasher()
 _EPHEMERAL_DEV_SECRET = secrets.token_urlsafe(48)
+DOCTOR_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,60}$")
+HOSPITAL_CODE_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,31}$")
+
+
+def normalize_and_validate_doctor_id(raw: str) -> str:
+    """Trim, validate, and normalize a Doctor ID to canonical uppercase."""
+    cleaned = (raw or "").strip()
+    if not cleaned or not DOCTOR_ID_PATTERN.match(cleaned):
+        raise ValueError(
+            "Enter a valid Doctor ID (3-61 characters: letters, digits, '.', '_', or '-')."
+        )
+    return cleaned.upper()
+
+
+def normalize_and_validate_hospital_code(raw: str) -> str:
+    """Trim, validate, and normalize a Hospital Code to canonical uppercase."""
+    cleaned = (raw or "").strip()
+    if not cleaned or not HOSPITAL_CODE_PATTERN.match(cleaned):
+        raise ValueError(
+            "Enter a valid Hospital Code (2-32 characters: letters, digits, '.', '_', or '-')."
+        )
+    return cleaned.upper()
 
 
 def get_app_env(explicit: Optional[str] = None) -> str:
