@@ -149,6 +149,7 @@ def serialize_screening_record(
     *,
     patient: Patient,
     doctor_name: Optional[str] = None,
+    doctor_login_id: Optional[str] = None,
 ) -> ScreeningRecordResponse:
     probs = [ClassProbability(**item) for item in (rec.probabilities_json or [])]
     return ScreeningRecordResponse(
@@ -162,6 +163,7 @@ def serialize_screening_record(
         patient_sex=patient.sex,
         doctor_id=rec.doctor_id,
         doctor_name=doctor_name,
+        doctor_login_id=doctor_login_id,
         eye=rec.eye,
         screened_at=rec.screened_at.isoformat(),
         predicted_grade=rec.predicted_grade,
@@ -288,7 +290,12 @@ def create_screening_record(
             status_code=status.HTTP_409_CONFLICT,
             detail="Screening record could not be saved due to a data integrity conflict.",
         ) from exc
-    return serialize_screening_record(saved, patient=patient, doctor_name=doctor.full_name)
+    return serialize_screening_record(
+        saved,
+        patient=patient,
+        doctor_name=doctor.full_name,
+        doctor_login_id=doctor.hospital_login_id,
+    )
 
 
 @router.get("", response_model=list[ScreeningRecordResponse])
@@ -300,17 +307,39 @@ def list_screenings(
     doctor: Doctor = Depends(get_current_doctor),
     db: Session = Depends(get_db),
 ) -> list[ScreeningRecordResponse]:
-    """List screening records strictly scoped to the authenticated doctor's hospital."""
+    """List complete hospital-wide screening history for an explicitly selected patient.
+
+    Unscoped hospital-wide screening dumps are prohibited; a doctor must explicitly
+    select a patient (after exact Hospital Patient ID lookup) before viewing history.
+    """
+    cleaned_patient_id = (patient_id or "").strip()
+    if not cleaned_patient_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Specify a patient_id to view screening history.",
+        )
+
+    patient = db.execute(
+        select(Patient).where(
+            Patient.id == cleaned_patient_id,
+            Patient.hospital_id == doctor.hospital_id,
+        )
+    ).scalar_one_or_none()
+    if patient is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Patient not found.",
+        )
+
     stmt = (
         select(ScreeningRecord, Patient)
         .join(Patient, ScreeningRecord.patient_id == Patient.id)
         .where(
             ScreeningRecord.hospital_id == doctor.hospital_id,
             Patient.hospital_id == doctor.hospital_id,
+            ScreeningRecord.patient_id == patient.id,
         )
     )
-    if patient_id:
-        stmt = stmt.where(ScreeningRecord.patient_id == patient_id)
     if q and q.strip():
         pattern = f"%{q.strip()}%"
         stmt = stmt.where(
@@ -324,18 +353,25 @@ def list_screenings(
     pairs = db.execute(stmt).all()
 
     doctor_ids = {rec.doctor_id for rec, _ in pairs if rec.doctor_id}
-    doctors_by_id: dict[str, str] = {}
+    doctors_by_id: dict[str, tuple[str, str]] = {}
     if doctor_ids:
         doc_rows = db.execute(
-            select(Doctor.id, Doctor.full_name).where(Doctor.id.in_(doctor_ids))
+            select(Doctor.id, Doctor.full_name, Doctor.hospital_login_id).where(
+                Doctor.id.in_(doctor_ids)
+            )
         ).all()
-        doctors_by_id = {did: name for did, name in doc_rows}
+        doctors_by_id = {did: (name, login_id) for did, name, login_id in doc_rows}
 
     return [
         serialize_screening_record(
             rec,
             patient=pat,
-            doctor_name=doctors_by_id.get(rec.doctor_id or ""),
+            doctor_name=doctors_by_id[rec.doctor_id][0]
+            if rec.doctor_id and rec.doctor_id in doctors_by_id
+            else None,
+            doctor_login_id=doctors_by_id[rec.doctor_id][1]
+            if rec.doctor_id and rec.doctor_id in doctors_by_id
+            else None,
         )
         for rec, pat in pairs
     ]
@@ -368,6 +404,7 @@ def get_screening_record(
         rec,
         patient=patient,
         doctor_name=doc.full_name if doc else None,
+        doctor_login_id=doc.hospital_login_id if doc else None,
     )
 
 
@@ -449,6 +486,7 @@ def update_screening_record(
         rec,
         patient=patient,
         doctor_name=doc.full_name if doc else None,
+        doctor_login_id=doc.hospital_login_id if doc else None,
     )
 
 
@@ -596,6 +634,7 @@ async def upload_screening_report_pdf(
         rec,
         patient=patient,
         doctor_name=doc.full_name if doc else None,
+        doctor_login_id=doc.hospital_login_id if doc else None,
     )
 
 
