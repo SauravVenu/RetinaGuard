@@ -244,6 +244,10 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
   }, []);
 
   const clearClinicalSessionState = useCallback(() => {
+    // Keep the ref in sync immediately so same-tick follow-up requests (for example,
+    // reloading the signed-in doctor's history after Clear Patient) are not blocked
+    // by a stale selectedPatient value before React commits the state update.
+    selectedPatientRef.current = null;
     if (noteDebounceTimerRef.current !== null) {
       window.clearTimeout(noteDebounceTimerRef.current);
       noteDebounceTimerRef.current = null;
