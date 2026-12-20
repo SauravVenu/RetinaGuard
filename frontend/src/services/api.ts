@@ -280,30 +280,39 @@ export async function createPatient(payload: PatientCreateInput): Promise<Backen
   );
 }
 
-export async function listPatients(query?: string): Promise<BackendPatient[]> {
+export async function lookupPatientByHospitalId(
+  hospitalPatientId: string
+): Promise<BackendPatient | null> {
+  const cleaned = hospitalPatientId.trim();
+  if (!cleaned) return null;
   const params = new URLSearchParams();
-  if (query && query.trim()) {
-    params.set("q", query.trim());
+  params.set("hospital_patient_id", cleaned);
+  try {
+    return await authedJsonRequest<BackendPatient>(
+      `/patients/lookup?${params.toString()}`,
+      { method: "GET" },
+      "Failed to look up patient by Hospital ID"
+    );
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) {
+      return null;
+    }
+    throw err;
   }
-  const suffix = params.toString() ? `?${params.toString()}` : "";
-  return authedJsonRequest<BackendPatient[]>(
-    `/patients${suffix}`,
+}
+
+export async function listPatientScreenings(
+  patientId: string
+): Promise<BackendScreeningRecord[]> {
+  return authedJsonRequest<BackendScreeningRecord[]>(
+    `/patients/${encodeURIComponent(patientId)}/screenings`,
     { method: "GET" },
-    "Failed to load patients"
+    "Failed to load patient screening history"
   );
 }
 
 export async function findPatientByExactMrn(mrn: string): Promise<BackendPatient | null> {
-  const cleaned = mrn.trim();
-  if (!cleaned) return null;
-  const params = new URLSearchParams();
-  params.set("exact_mrn", cleaned);
-  const matches = await authedJsonRequest<BackendPatient[]>(
-    `/patients?${params.toString()}`,
-    { method: "GET" },
-    "Failed to look up patient by ID"
-  );
-  return matches.find((p) => p.hospital_patient_id === cleaned) ?? null;
+  return lookupPatientByHospitalId(mrn);
 }
 
 export async function getPatient(patientId: string): Promise<BackendPatient> {
@@ -328,16 +337,15 @@ export async function updatePatient(
   );
 }
 
-export async function listScreenings(params?: {
-  patientId?: string;
+export async function listScreenings(params: {
+  patientId: string;
   q?: string;
 }): Promise<BackendScreeningRecord[]> {
   const qs = new URLSearchParams();
-  if (params?.patientId) qs.set("patient_id", params.patientId);
-  if (params?.q && params.q.trim()) qs.set("q", params.q.trim());
-  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  qs.set("patient_id", params.patientId);
+  if (params.q && params.q.trim()) qs.set("q", params.q.trim());
   return authedJsonRequest<BackendScreeningRecord[]>(
-    `/screenings${suffix}`,
+    `/screenings?${qs.toString()}`,
     { method: "GET" },
     "Failed to load screening history"
   );
