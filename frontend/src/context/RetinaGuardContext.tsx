@@ -189,6 +189,8 @@ function backendScreeningToUiRecord(
     clinicianReviewedAtIso: rec.clinician_reviewed_at,
     performedByDoctorName: rec.doctor_name ?? existing?.performedByDoctorName ?? null,
     performedByDoctorId: rec.doctor_login_id ?? existing?.performedByDoctorId ?? null,
+    reviewedByDoctorName: rec.reviewed_by_doctor_name ?? null,
+    reviewedByDoctorId: rec.reviewed_by_doctor_login_id ?? null,
     storageRefs: {
       original: rec.original_image_storage_ref,
       gradcam: rec.gradcam_storage_ref,
@@ -840,6 +842,14 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
       const targetBackendId = targetRec.screeningRecordId ?? null;
       const prevReviewed = targetRec.clinicianReviewed;
       const prevReviewedAt = targetRec.clinicianReviewedAtIso;
+      const prevReviewerName = targetRec.reviewedByDoctorName ?? null;
+      const prevReviewerId = targetRec.reviewedByDoctorId ?? null;
+      const activeReviewerName = reviewed
+        ? authenticatedDoctor?.full_name ?? (profile.doctorName || null)
+        : null;
+      const activeReviewerId = reviewed
+        ? authenticatedDoctor?.hospital_login_id ?? (profile.hospitalIdOrEmail || null)
+        : null;
 
       setScreeningSaveError(null);
       setSessionScreenings((prev) =>
@@ -849,6 +859,8 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
                 ...rec,
                 clinicianReviewed: reviewed,
                 clinicianReviewedAtIso: reviewed ? new Date().toISOString() : null,
+                reviewedByDoctorName: activeReviewerName,
+                reviewedByDoctorId: activeReviewerId,
               }
             : rec
         )
@@ -870,6 +882,8 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
                     ...rec,
                     clinicianReviewed: saved.clinician_reviewed,
                     clinicianReviewedAtIso: saved.clinician_reviewed_at,
+                    reviewedByDoctorName: saved.reviewed_by_doctor_name ?? null,
+                    reviewedByDoctorId: saved.reviewed_by_doctor_login_id ?? null,
                   }
                 : rec
             )
@@ -889,6 +903,8 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
                     ...rec,
                     clinicianReviewed: prevReviewed,
                     clinicianReviewedAtIso: prevReviewedAt,
+                    reviewedByDoctorName: prevReviewerName,
+                    reviewedByDoctorId: prevReviewerId,
                   }
                 : rec
             )
@@ -900,7 +916,7 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
           }
         });
     },
-    [currentRefId]
+    [authenticatedDoctor, currentRefId, profile.doctorName, profile.hospitalIdOrEmail]
   );
 
   const signOut = useCallback(async () => {

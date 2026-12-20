@@ -215,7 +215,7 @@ export function ReportView() {
               <div className="rg-mono">{referenceId}</div>
               <div>{formatDateLong(timestampIso)}</div>
               <span className="rg-sheet-badge">
-                {clinicianReviewed ? formatReviewerLabel(currentScreening, profile) : "Draft"}
+                {clinicianReviewed ? formatReviewerLabel(currentScreening) : "Draft"}
               </span>
             </div>
           </header>

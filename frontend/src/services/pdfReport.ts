@@ -133,7 +133,7 @@ export async function buildClinicalPdfReport(
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8.5);
   doc.text(formatReadableDate(record.timestampIso), pageWidth - margin, 18, { align: "right" });
-  const reviewerLabel = formatReviewerLabel(record, profile);
+  const reviewerLabel = formatReviewerLabel(record);
   doc.text(
     record.clinicianReviewed ? reviewerLabel : "Status: Draft (Unreviewed)",
     pageWidth - margin,
@@ -404,10 +404,9 @@ export async function buildClinicalPdfReport(
 }
 
 export function formatReviewerLabel(
-  record: Pick<ScreeningRecord, "performedByDoctorName">,
-  profile: Pick<HospitalProfile, "doctorName">
+  record: Pick<ScreeningRecord, "reviewedByDoctorName">
 ): string {
-  const rawName = (record.performedByDoctorName || profile.doctorName || "").trim();
+  const rawName = (record.reviewedByDoctorName || "").trim();
   if (!rawName) {
     return "Reviewed by Clinician";
   }
