@@ -231,7 +231,7 @@ def test_hospital_admin_approval_rejection_transitions_and_isolation(tmp_path: P
             client, hospital_id="DR-APP-01", password="DoctorPassword#1", hospital_code="RG-CLINIC"
         )
         doc_headers = {"Authorization": f"Bearer {doc_token}"}
-        assert client.get("/patients", headers=doc_headers).status_code == 200
+        assert client.get("/patients", params={"exact_mrn": "MRN-CHECK"}, headers=doc_headers).status_code == 200
         # Regular doctor cannot access admin endpoints (403)
         assert client.get("/auth/admin/doctors", headers=doc_headers).status_code == 403
         assert (
@@ -267,4 +267,4 @@ def test_hospital_admin_approval_rejection_transitions_and_isolation(tmp_path: P
         dis_resp = client.post(f"/auth/admin/doctors/{doc_approve_id}/disable", headers=headers_a)
         assert dis_resp.status_code == 200
         assert dis_resp.json()["doctor"]["status"] == "disabled"
-        assert client.get("/patients", headers=doc_headers).status_code == 403
+        assert client.get("/patients", params={"exact_mrn": "MRN-CHECK"}, headers=doc_headers).status_code == 403

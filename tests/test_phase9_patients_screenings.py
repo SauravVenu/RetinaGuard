@@ -220,15 +220,18 @@ def test_patient_crud_validation_search_and_unauthorized_rejection(tmp_path: Pat
         assert fetched.status_code == 200
         assert fetched.json()["id"] == pat["id"]
 
-        # Search by MRN and by name
-        by_mrn = client.get("/patients", params={"q": "MRN-1001"}, headers=headers)
+        # Exact MRN lookup (unscoped listing and partial browsing are rejected with 400)
+        assert client.get("/patients", headers=headers).status_code == 400
+        by_mrn = client.get("/patients", params={"exact_mrn": "SYN-MRN-1001"}, headers=headers)
         assert by_mrn.status_code == 200
         assert len(by_mrn.json()) == 1
         assert by_mrn.json()[0]["id"] == pat["id"]
 
-        by_name = client.get("/patients", params={"q": "Alpha"}, headers=headers)
-        assert by_name.status_code == 200
-        assert len(by_name.json()) == 1
+        by_lookup = client.get(
+            "/patients/lookup", params={"hospital_patient_id": "SYN-MRN-1001"}, headers=headers
+        )
+        assert by_lookup.status_code == 200
+        assert by_lookup.json()["id"] == pat["id"]
 
         # Update patient details
         updated = client.patch(
@@ -394,11 +397,19 @@ def test_screening_persistence_predict_integration_and_hospital_isolation(tmp_pa
             ).status_code
             == 404
         )
-        # Hospital B's listings only contain Hospital B's own patient and 0 screenings
-        list_b_patients = client.get("/patients", headers=headers_b).json()
+        # Hospital B's explicit lookup only returns Hospital B's own patient and 0 screenings
+        list_b_patients = client.get(
+            "/patients", params={"exact_mrn": "MRN-SHARED-01"}, headers=headers_b
+        ).json()
         assert [p["id"] for p in list_b_patients] == [pat_b["id"]]
-        list_b_screenings = client.get("/screenings", headers=headers_b).json()
+        list_b_screenings = client.get(
+            "/screenings", params={"patient_id": pat_b["id"]}, headers=headers_b
+        ).json()
         assert list_b_screenings == []
+        assert (
+            client.get("/screenings", params={"patient_id": pat_a["id"]}, headers=headers_b).status_code
+            == 404
+        )
 
 
 
