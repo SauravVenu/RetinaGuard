@@ -261,6 +261,12 @@ class ScreeningRecord(Base):
     clinician_reviewed_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    reviewed_by_doctor_id: Mapped[Optional[str]] = mapped_column(
+        String(36),
+        ForeignKey("doctors.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
