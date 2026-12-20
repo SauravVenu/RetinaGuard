@@ -189,7 +189,7 @@ class RetinaGuardPredictor:
         self._inference_lock = threading.Lock()
         # Serialize the complete bytes-to-result pipeline, including decode and preprocessing.
         self._request_lock = threading.Lock()
-        raw_max_pixels = (os.environ.get("RETINAGUARD_MAX_IMAGE_PIXELS") or "12000000").strip()
+        raw_max_pixels = (os.environ.get("RETINAGUARD_MAX_IMAGE_PIXELS") or "8000000").strip()
         try:
             self.max_image_pixels = int(raw_max_pixels)
         except ValueError as exc:
