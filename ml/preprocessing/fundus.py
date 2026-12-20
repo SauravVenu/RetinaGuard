@@ -114,12 +114,15 @@ def crop_black_borders(
     h, w, _ = img.shape
     mask = compute_fundus_mask(img, border_threshold=border_threshold)
 
-    ys, xs = np.nonzero(mask)
-    if ys.size == 0 or xs.size == 0:
+    # Reduce the mask along each axis instead of materializing two int64 coordinate
+    # arrays for every retinal pixel (which can consume hundreds of MiB at 12 MP).
+    rows_with_foreground = np.flatnonzero(np.any(mask, axis=1))
+    cols_with_foreground = np.flatnonzero(np.any(mask, axis=0))
+    if rows_with_foreground.size == 0 or cols_with_foreground.size == 0:
         return img.copy()
 
-    y_min, y_max = int(ys.min()), int(ys.max()) + 1
-    x_min, x_max = int(xs.min()), int(xs.max()) + 1
+    y_min, y_max = int(rows_with_foreground[0]), int(rows_with_foreground[-1]) + 1
+    x_min, x_max = int(cols_with_foreground[0]), int(cols_with_foreground[-1]) + 1
     crop_h = y_max - y_min
     crop_w = x_max - x_min
 
