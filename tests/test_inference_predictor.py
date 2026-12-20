@@ -269,3 +269,81 @@ def test_configuration_driven_uncertainty_threshold_precedence(
             high_entropy_threshold=0.0,
             device="cpu",
         )
+
+
+
+def test_decode_rejects_oversized_raster_before_decode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject decompression-heavy rasters using header dimensions before img.load()."""
+    monkeypatch.setenv("RETINAGUARD_MAX_IMAGE_PIXELS", "1000000")
+    predictor = RetinaGuardPredictor(
+        checkpoint_path=_make_checkpoint(tmp_path),
+        device="cpu",
+    )
+
+    class HeaderOnlyImage:
+        size = (1200, 1200)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def load(self):
+            raise AssertionError("oversized image must be rejected before raster decoding")
+
+        def convert(self, *_args):
+            raise AssertionError("oversized image must be rejected before conversion")
+
+    monkeypatch.setattr(predictor_mod.Image, "open", lambda *_args, **_kwargs: HeaderOnlyImage())
+
+    with pytest.raises(ValueError, match="maximum supported size"):
+        predictor.decode_image_bytes(b"synthetic-image-header")
+
+
+def test_predict_bytes_serializes_decode_and_full_pipeline(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only one full-resolution bytes-to-result pipeline may be active per predictor."""
+    predictor = RetinaGuardPredictor(
+        checkpoint_path=_make_checkpoint(tmp_path),
+        device="cpu",
+    )
+    image = _make_synthetic_fundus()
+    active = 0
+    max_active = 0
+    counter_lock = threading.Lock()
+
+    def _decode(_payload: bytes) -> np.ndarray:
+        nonlocal active, max_active
+        with counter_lock:
+            active += 1
+            max_active = max(max_active, active)
+        time.sleep(0.02)
+        return image
+
+    def _predict_rgb(
+        _image: np.ndarray,
+        *,
+        include_gradcam: bool = True,
+        target_class: int | None = None,
+    ) -> dict:
+        nonlocal active
+        time.sleep(0.02)
+        with counter_lock:
+            active -= 1
+        return {"include_gradcam": include_gradcam, "target_class": target_class}
+
+    monkeypatch.setattr(predictor, "decode_image_bytes", _decode)
+    monkeypatch.setattr(predictor, "predict_rgb", _predict_rgb)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(lambda _idx: predictor.predict_bytes(b"image"), range(6)))
+
+    assert len(results) == 6
+    assert max_active == 1
+    assert active == 0
