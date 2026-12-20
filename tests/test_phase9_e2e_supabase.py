@@ -180,8 +180,8 @@ def test_complete_15_step_end_to_end_clinical_workflow(tmp_path: Path) -> None:
             assert pdf_resp.status_code == 200, pdf_resp.text
             assert "/report/" in pdf_resp.json()["report_storage_ref"]
 
-            # Step 12: Doctor reopens historical screening
-            history = doc_client.get("/screenings")
+            # Step 12: Doctor reopens historical screening for the explicitly selected patient
+            history = doc_client.get("/screenings", params={"patient_id": pat_id})
             assert history.status_code == 200
             assert any(rec["id"] == sc_id for rec in history.json())
             detail = doc_client.get(f"/screenings/{sc_id}")
@@ -234,8 +234,8 @@ def test_complete_15_step_end_to_end_clinical_workflow(tmp_path: Path) -> None:
             # Step 15: Disabling doctor immediately prevents further protected access
             dis = client.post(f"/auth/admin/doctors/{doc_id}/disable", headers=admin_a_headers)
             assert dis.status_code == 200
-            assert doc_client.get("/patients").status_code == 403
-            assert doc_client.get("/screenings").status_code == 403
+            assert doc_client.get("/patients", params={"exact_mrn": "SYN-E2E-100"}).status_code == 403
+            assert doc_client.get("/screenings", params={"patient_id": pat_id}).status_code == 403
             assert doc_client.get(f"/screenings/{sc_id}/artifacts/original").status_code == 403
 
 

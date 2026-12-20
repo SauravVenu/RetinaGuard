@@ -128,28 +128,68 @@ def register_patient(
     return _to_patient_response(patient, screening_count=0)
 
 
+@router.get("/lookup", response_model=PatientResponse)
+def lookup_patient_by_hospital_id(
+    hospital_patient_id: str = Query(..., min_length=1, max_length=128),
+    doctor: Doctor = Depends(get_current_doctor),
+    db: Session = Depends(get_db),
+) -> PatientResponse:
+    """Explicitly look up a single patient by exact Hospital Patient ID within the doctor's hospital."""
+    cleaned_mrn = hospital_patient_id.strip()
+    if not cleaned_mrn:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Enter an exact Patient Hospital ID to retrieve a patient record.",
+        )
+    patient = db.execute(
+        select(Patient).where(
+            Patient.hospital_id == doctor.hospital_id,
+            Patient.hospital_patient_id == cleaned_mrn,
+        )
+    ).scalar_one_or_none()
+    if patient is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Patient not found.",
+        )
+    count = db.execute(
+        select(func.count(ScreeningRecord.id)).where(
+            ScreeningRecord.hospital_id == doctor.hospital_id,
+            ScreeningRecord.patient_id == patient.id,
+        )
+    ).scalar_one()
+    return _to_patient_response(patient, screening_count=int(count))
+
+
 @router.get("", response_model=list[PatientResponse])
 def list_patients(
-    q: Optional[str] = Query(default=None, max_length=128),
     exact_mrn: Optional[str] = Query(default=None, max_length=128),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     doctor: Doctor = Depends(get_current_doctor),
     db: Session = Depends(get_db),
 ) -> list[PatientResponse]:
-    """List and search patients belonging strictly to the authenticated doctor's hospital."""
-    stmt = select(Patient).where(Patient.hospital_id == doctor.hospital_id)
-    if exact_mrn and exact_mrn.strip():
-        stmt = stmt.where(Patient.hospital_patient_id == exact_mrn.strip())
-    elif q and q.strip():
-        pattern = f"%{q.strip()}%"
-        stmt = stmt.where(
-            or_(
-                Patient.hospital_patient_id.ilike(pattern),
-                Patient.full_name.ilike(pattern),
-            )
+    """Look up a patient strictly by exact Hospital Patient ID within the authenticated doctor's hospital.
+
+    Unscoped listing of all hospital patients is intentionally prohibited so logging in
+    never exposes other patients' records automatically.
+    """
+    cleaned_mrn = (exact_mrn or "").strip()
+    if not cleaned_mrn:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Enter an exact Patient Hospital ID (exact_mrn) to look up a patient.",
         )
-    stmt = stmt.order_by(Patient.updated_at.desc()).limit(limit).offset(offset)
+    stmt = (
+        select(Patient)
+        .where(
+            Patient.hospital_id == doctor.hospital_id,
+            Patient.hospital_patient_id == cleaned_mrn,
+        )
+        .order_by(Patient.updated_at.desc())
+        .limit(limit)
+        .offset(offset)
+    )
     patients = db.execute(stmt).scalars().all()
 
     if not patients:
@@ -274,18 +314,25 @@ def list_patient_screenings(
     ).scalars().all()
 
     doctor_ids = {r.doctor_id for r in rows if r.doctor_id}
-    doctors_by_id: dict[str, str] = {}
+    doctors_by_id: dict[str, tuple[str, str]] = {}
     if doctor_ids:
         doc_rows = db.execute(
-            select(Doctor.id, Doctor.full_name).where(Doctor.id.in_(doctor_ids))
+            select(Doctor.id, Doctor.full_name, Doctor.hospital_login_id).where(
+                Doctor.id.in_(doctor_ids)
+            )
         ).all()
-        doctors_by_id = {did: name for did, name in doc_rows}
+        doctors_by_id = {did: (name, login_id) for did, name, login_id in doc_rows}
 
     return [
         serialize_screening_record(
             rec,
             patient=patient,
-            doctor_name=doctors_by_id.get(rec.doctor_id or ""),
+            doctor_name=doctors_by_id[rec.doctor_id][0]
+            if rec.doctor_id and rec.doctor_id in doctors_by_id
+            else None,
+            doctor_login_id=doctors_by_id[rec.doctor_id][1]
+            if rec.doctor_id and rec.doctor_id in doctors_by_id
+            else None,
         )
         for rec in rows
     ]

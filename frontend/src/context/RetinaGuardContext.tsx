@@ -12,8 +12,8 @@ import {
   createPatient,
   fetchScreeningArtifactSignedUrl,
   findPatientByExactMrn,
-  listPatients,
-  listScreenings,
+  listPatientScreenings,
+  lookupPatientByHospitalId,
   updatePatient,
   updateScreening,
 } from "@/services/api";
@@ -41,6 +41,12 @@ export interface PatientSaveOutcome {
   existingPatient?: BackendPatient;
 }
 
+export interface PatientLookupOutcome {
+  found: boolean;
+  patient?: BackendPatient;
+  error?: string;
+}
+
 interface RetinaGuardContextValue {
   isAuthenticated: boolean;
   authChecking: boolean;
@@ -55,6 +61,11 @@ interface RetinaGuardContextValue {
   draftPatient: PatientDetails;
   updateDraftPatient: (patch: Partial<PatientDetails>) => void;
   resetDraftPatient: () => void;
+  selectedPatient: BackendPatient | null;
+  isSearchingPatient: boolean;
+  patientLookupError: string | null;
+  lookupPatientAndLoadHistory: (hospitalPatientId: string) => Promise<PatientLookupOutcome>;
+  clearSelectedPatient: () => void;
   patients: BackendPatient[];
   isLoadingClinicalData: boolean;
   clinicalDataError: string | null;
@@ -175,6 +186,8 @@ function backendScreeningToUiRecord(
     doctorNote: rec.doctor_note,
     clinicianReviewed: rec.clinician_reviewed,
     clinicianReviewedAtIso: rec.clinician_reviewed_at,
+    performedByDoctorName: rec.doctor_name ?? existing?.performedByDoctorName ?? null,
+    performedByDoctorId: rec.doctor_login_id ?? existing?.performedByDoctorId ?? null,
     storageRefs: {
       original: rec.original_image_storage_ref,
       gradcam: rec.gradcam_storage_ref,
@@ -191,6 +204,9 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
   const [dashboardTab, setDashboardTab] = useState<DashboardTab>("overview");
   const [profile, setProfile] = useState<HospitalProfile>(DEFAULT_PROFILE);
   const [draftPatient, setDraftPatient] = useState<PatientDetails>(EMPTY_PATIENT);
+  const [selectedPatient, setSelectedPatient] = useState<BackendPatient | null>(null);
+  const [isSearchingPatient, setIsSearchingPatient] = useState(false);
+  const [patientLookupError, setPatientLookupError] = useState<string | null>(null);
   const [patients, setPatients] = useState<BackendPatient[]>([]);
   const [isLoadingClinicalData, setIsLoadingClinicalData] = useState(false);
   const [clinicalDataError, setClinicalDataError] = useState<string | null>(null);
@@ -202,6 +218,9 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
 
   const screeningsRef = useRef<ScreeningRecord[]>(sessionScreenings);
   screeningsRef.current = sessionScreenings;
+  const selectedPatientRef = useRef<BackendPatient | null>(selectedPatient);
+  selectedPatientRef.current = selectedPatient;
+  const authSessionSeqRef = useRef<number>(0);
   const activeSelectionSeqRef = useRef<number>(0);
   const artifactRetryGuardRef = useRef<Record<string, number>>({});
 
@@ -221,6 +240,32 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
     setScreeningSaveError(null);
   }, []);
 
+  const clearClinicalSessionState = useCallback(() => {
+    if (noteDebounceTimerRef.current !== null) {
+      window.clearTimeout(noteDebounceTimerRef.current);
+      noteDebounceTimerRef.current = null;
+    }
+    activeSelectionSeqRef.current += 1;
+    artifactRetryGuardRef.current = {};
+    noteSaveSeqRef.current = {};
+    reviewSaveSeqRef.current = {};
+    setDraftPatient(EMPTY_PATIENT);
+    setSelectedPatient(null);
+    setPatients([]);
+    setSessionScreenings([]);
+    setCurrentRefId(null);
+    setClinicalDataError(null);
+    setPatientLookupError(null);
+    setScreeningSaveError(null);
+    setArtifactLoadError(null);
+    setIsLoadingClinicalData(false);
+    setIsSearchingPatient(false);
+  }, []);
+
+  const clearSelectedPatient = useCallback(() => {
+    clearClinicalSessionState();
+  }, [clearClinicalSessionState]);
+
   const applyDoctorProfile = useCallback((doctor: AuthenticatedDoctor) => {
     setAuthenticatedDoctor(doctor);
     setIsAuthenticated(true);
@@ -232,38 +277,124 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
     }));
   }, []);
 
-  const refreshClinicalData = useCallback(async () => {
-    setIsLoadingClinicalData(true);
-    setClinicalDataError(null);
-    try {
-      const [fetchedPatients, fetchedScreenings] = await Promise.all([
-        listPatients(),
-        listScreenings(),
-      ]);
-      setPatients(fetchedPatients);
-      setSessionScreenings((prev) => {
-        const byRef = new Map(prev.map((item) => [item.referenceId, item]));
-        return fetchedScreenings.map((rec) =>
-          backendScreeningToUiRecord(rec, byRef.get(rec.reference_id))
+  const loadHistoryForPatient = useCallback(
+    async (patient: BackendPatient, sessionSeq: number) => {
+      setIsLoadingClinicalData(true);
+      setClinicalDataError(null);
+      try {
+        const fetchedScreenings = await listPatientScreenings(patient.id);
+        if (authSessionSeqRef.current !== sessionSeq) return;
+        setSessionScreenings((prev) => {
+          const byRef = new Map(prev.map((item) => [item.referenceId, item]));
+          return fetchedScreenings.map((rec) =>
+            backendScreeningToUiRecord(rec, byRef.get(rec.reference_id))
+          );
+        });
+      } catch (err) {
+        if (authSessionSeqRef.current !== sessionSeq) return;
+        setClinicalDataError(
+          err instanceof Error ? err.message : "Unable to load patient screening history."
         );
-      });
-    } catch (err) {
-      setClinicalDataError(
-        err instanceof Error ? err.message : "Unable to load hospital records."
-      );
-    } finally {
-      setIsLoadingClinicalData(false);
+      } finally {
+        if (authSessionSeqRef.current === sessionSeq) {
+          setIsLoadingClinicalData(false);
+        }
+      }
+    },
+    []
+  );
+
+  const refreshClinicalData = useCallback(async () => {
+    const activePatient = selectedPatientRef.current;
+    if (!activePatient) {
+      setSessionScreenings([]);
+      return;
     }
-  }, []);
+    const sessionSeq = authSessionSeqRef.current;
+    await loadHistoryForPatient(activePatient, sessionSeq);
+  }, [loadHistoryForPatient]);
+
+  const lookupPatientAndLoadHistory = useCallback(
+    async (hospitalPatientId: string): Promise<PatientLookupOutcome> => {
+      const cleanedId = hospitalPatientId.trim();
+      if (!cleanedId) {
+        const msg = "Enter a Patient Hospital ID to search.";
+        setPatientLookupError(msg);
+        return { found: false, error: msg };
+      }
+
+      const sessionSeq = authSessionSeqRef.current;
+      activeSelectionSeqRef.current += 1;
+      setIsSearchingPatient(true);
+      setPatientLookupError(null);
+      setClinicalDataError(null);
+      setArtifactLoadError(null);
+      setSelectedPatient(null);
+      setSessionScreenings([]);
+      setCurrentRefId(null);
+
+      try {
+        const found = await lookupPatientByHospitalId(cleanedId);
+        if (authSessionSeqRef.current !== sessionSeq) {
+          return { found: false };
+        }
+        if (!found) {
+          setSelectedPatient(null);
+          setSessionScreenings([]);
+          setCurrentRefId(null);
+          return { found: false };
+        }
+
+        setSelectedPatient(found);
+        setPatients([found]);
+        setCurrentRefId(null);
+        setDraftPatient((prev) => ({
+          ...prev,
+          patientRecordId: found.id,
+          patientName: found.full_name,
+          patientId: found.hospital_patient_id,
+          age: found.age !== null ? String(found.age) : "",
+          sex: found.sex ?? "",
+        }));
+
+        await loadHistoryForPatient(found, sessionSeq);
+        if (authSessionSeqRef.current !== sessionSeq) {
+          return { found: false };
+        }
+        return { found: true, patient: found };
+      } catch (err) {
+        if (authSessionSeqRef.current !== sessionSeq) {
+          return { found: false };
+        }
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Unable to look up patient record. Confirm the backend is running.";
+        setPatientLookupError(msg);
+        return { found: false, error: msg };
+      } finally {
+        if (authSessionSeqRef.current === sessionSeq) {
+          setIsSearchingPatient(false);
+        }
+      }
+    },
+    [loadHistoryForPatient]
+  );
 
   // Restore active HttpOnly cookie session on initial load if present
+  // Intentionally does NOT auto-load hospital patients or screening histories;
+  // a doctor must explicitly enter a Patient Hospital ID to retrieve records.
   useEffect(() => {
     let cancelled = false;
     fetchAuthenticatedProfile().then((doctor) => {
       if (cancelled) return;
       if (doctor && doctor.status === "active") {
+        authSessionSeqRef.current += 1;
+        clearClinicalSessionState();
         applyDoctorProfile(doctor);
       } else {
+        authSessionSeqRef.current += 1;
+        clearClinicalSessionState();
         setIsAuthenticated(false);
         setAuthenticatedDoctor(null);
         setActiveSectionState("home");
@@ -273,13 +404,7 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
     return () => {
       cancelled = true;
     };
-  }, [applyDoctorProfile]);
-
-  // Hydrate hospital patients and screening history whenever authenticated
-  useEffect(() => {
-    if (!isAuthenticated) return;
-    void refreshClinicalData();
-  }, [isAuthenticated, refreshClinicalData]);
+  }, [applyDoctorProfile, clearClinicalSessionState]);
 
   const setActiveSection = useCallback(
     (section: AppSection) => {
@@ -294,11 +419,13 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
 
   const completeLogin = useCallback(
     (doctor: AuthenticatedDoctor) => {
+      authSessionSeqRef.current += 1;
+      clearClinicalSessionState();
       applyDoctorProfile(doctor);
       setDashboardTab("overview");
       setActiveSectionState("dashboard");
     },
-    [applyDoctorProfile]
+    [applyDoctorProfile, clearClinicalSessionState]
   );
 
   const updateProfile = useCallback((patch: Partial<HospitalProfile>) => {
@@ -313,17 +440,22 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
     setDraftPatient(EMPTY_PATIENT);
   }, []);
 
-  const selectExistingPatientForScreening = useCallback((patient: BackendPatient) => {
-    setDraftPatient((prev) => ({
-      ...prev,
-      patientRecordId: patient.id,
-      patientName: patient.full_name,
-      patientId: patient.hospital_patient_id,
-      age: patient.age !== null ? String(patient.age) : "",
-      sex: patient.sex ?? "",
-    }));
-    setPatients((prev) => [patient, ...prev.filter((p) => p.id !== patient.id)]);
-  }, []);
+  const selectExistingPatientForScreening = useCallback(
+    (patient: BackendPatient) => {
+      setSelectedPatient(patient);
+      setDraftPatient((prev) => ({
+        ...prev,
+        patientRecordId: patient.id,
+        patientName: patient.full_name,
+        patientId: patient.hospital_patient_id,
+        age: patient.age !== null ? String(patient.age) : "",
+        sex: patient.sex ?? "",
+      }));
+      setPatients([patient]);
+      void loadHistoryForPatient(patient, authSessionSeqRef.current);
+    },
+    [loadHistoryForPatient]
+  );
 
   const saveOrSelectDraftPatient = useCallback(
     async (options?: { overwriteExisting?: boolean }): Promise<PatientSaveOutcome> => {
@@ -415,6 +547,9 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
         doctorNote: "",
         clinicianReviewed: false,
         clinicianReviewedAtIso: null,
+        performedByDoctorName: authenticatedDoctor?.full_name ?? (profile.doctorName || null),
+        performedByDoctorId:
+          authenticatedDoctor?.hospital_login_id ?? (profile.hospitalIdOrEmail || null),
       };
       setSessionScreenings((prev) => [
         record,
@@ -424,7 +559,7 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
       setScreeningSaveError(null);
       return record;
     },
-    [draftPatient]
+    [authenticatedDoctor, draftPatient, profile.doctorName, profile.hospitalIdOrEmail]
   );
 
   const refreshScreeningArtifact = useCallback(
@@ -737,23 +872,15 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
   );
 
   const signOut = useCallback(async () => {
-    if (noteDebounceTimerRef.current !== null) {
-      window.clearTimeout(noteDebounceTimerRef.current);
-      noteDebounceTimerRef.current = null;
-    }
+    authSessionSeqRef.current += 1;
+    clearClinicalSessionState();
     await submitClinicalLogout();
     setIsAuthenticated(false);
     setAuthenticatedDoctor(null);
     setProfile(DEFAULT_PROFILE);
-    setDraftPatient(EMPTY_PATIENT);
-    setPatients([]);
-    setSessionScreenings([]);
-    setCurrentRefId(null);
-    setClinicalDataError(null);
-    setScreeningSaveError(null);
     setDashboardTab("overview");
     setActiveSectionState("home");
-  }, []);
+  }, [clearClinicalSessionState]);
 
   const currentScreening =
     sessionScreenings.find((rec) => rec.referenceId === currentRefId) ??
@@ -776,6 +903,11 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
         draftPatient,
         updateDraftPatient,
         resetDraftPatient,
+        selectedPatient,
+        isSearchingPatient,
+        patientLookupError,
+        lookupPatientAndLoadHistory,
+        clearSelectedPatient,
         patients,
         isLoadingClinicalData,
         clinicalDataError,

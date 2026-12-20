@@ -41,6 +41,11 @@ export function DashboardView() {
     profile,
     draftPatient,
     updateDraftPatient,
+    selectedPatient,
+    isSearchingPatient,
+    patientLookupError,
+    lookupPatientAndLoadHistory,
+    clearSelectedPatient,
     saveOrSelectDraftPatient,
     selectExistingPatientForScreening,
     isLoadingClinicalData,
@@ -49,10 +54,51 @@ export function DashboardView() {
     selectScreening,
   } = useRetinaGuard();
 
+  const [lookupPatientIdInput, setLookupPatientIdInput] = useState("");
+  const [lookupStatusMsg, setLookupStatusMsg] = useState<string | null>(null);
   const [patientError, setPatientError] = useState<string | null>(null);
   const [conflictingPatient, setConflictingPatient] = useState<BackendPatient | null>(null);
   const [isSavingPatient, setIsSavingPatient] = useState(false);
   const [slideIndex, setSlideIndex] = useState(0);
+
+  // Clear local lookup input/messages whenever the authenticated doctor changes
+  useEffect(() => {
+    setLookupPatientIdInput("");
+    setLookupStatusMsg(null);
+    setPatientError(null);
+    setConflictingPatient(null);
+  }, [authenticatedDoctor?.id]);
+
+  const formatPerformingDoctor = (rec: {
+    performedByDoctorName?: string | null;
+    performedByDoctorId?: string | null;
+  }): string => {
+    if (rec.performedByDoctorName && rec.performedByDoctorId) {
+      return `${rec.performedByDoctorName} (${rec.performedByDoctorId})`;
+    }
+    return rec.performedByDoctorName || rec.performedByDoctorId || "—";
+  };
+
+  const handleLookupPatient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLookupStatusMsg(null);
+    setPatientError(null);
+    setConflictingPatient(null);
+    const cleaned = lookupPatientIdInput.trim();
+    if (!cleaned) return;
+    const outcome = await lookupPatientAndLoadHistory(cleaned);
+    if (outcome.error) return;
+    if (outcome.found && outcome.patient) {
+      setLookupStatusMsg(
+        `Loaded patient ${outcome.patient.full_name} (ID: ${outcome.patient.hospital_patient_id}).`
+      );
+    } else {
+      updateDraftPatient({ patientRecordId: null, patientId: cleaned });
+      setLookupStatusMsg(
+        `No existing record found for Patient ID "${cleaned}" in your hospital. Enter patient details below to register and screen.`
+      );
+    }
+  };
 
   // Hospital-admin doctor approvals state
   const [hospitalDoctors, setHospitalDoctors] = useState<AuthenticatedDoctor[]>([]);
@@ -301,24 +347,93 @@ export function DashboardView() {
           <h2 className="rg-card-title">
             {isReports ? "Reports" : "Screening History"}
           </h2>
-          <button
-            type="button"
-            className="rg-btn rg-btn-primary"
-            onClick={() => setActiveSection("upload")}
-          >
-            New Screening
-          </button>
+          <div className="rg-table-actions">
+            {selectedPatient && (
+              <button
+                type="button"
+                className="rg-btn rg-btn-secondary"
+                onClick={() => {
+                  clearSelectedPatient();
+                  setLookupPatientIdInput("");
+                  setLookupStatusMsg(null);
+                }}
+              >
+                Clear Patient
+              </button>
+            )}
+            <button
+              type="button"
+              className="rg-btn rg-btn-primary"
+              onClick={() => setActiveSection("upload")}
+            >
+              New Screening
+            </button>
+          </div>
         </div>
 
-        {sessionScreenings.length === 0 ? (
+        <form
+          onSubmit={handleLookupPatient}
+          noValidate
+          className="rg-patient-form"
+          style={{ marginBottom: 16 }}
+        >
+          <div className="rg-patient-row-primary">
+            <div className="rg-input-group">
+              <label htmlFor="history-patient-lookup">Patient Hospital ID</label>
+              <input
+                id="history-patient-lookup"
+                type="text"
+                placeholder="Enter exact Patient Hospital ID (e.g. 123456)"
+                value={lookupPatientIdInput}
+                onChange={(e) => setLookupPatientIdInput(e.target.value)}
+                required
+              />
+            </div>
+            <div className="rg-input-group" style={{ justifyContent: "flex-end" }}>
+              <button
+                type="submit"
+                className="rg-btn rg-btn-primary"
+                disabled={isSearchingPatient}
+              >
+                {isSearchingPatient ? "Searching..." : "Look Up Patient"}
+              </button>
+            </div>
+          </div>
+        </form>
+
+        {(patientLookupError || clinicalDataError) && (
+          <div className="rg-inline-alert is-error" role="alert" style={{ marginBottom: 14 }}>
+            <span>{patientLookupError || clinicalDataError}</span>
+          </div>
+        )}
+
+        {lookupStatusMsg && (
+          <div className="rg-inline-alert is-info" role="status" style={{ marginBottom: 14 }}>
+            <span>{lookupStatusMsg}</span>
+          </div>
+        )}
+
+        {!selectedPatient ? (
+          <div className="rg-empty-state">
+            <div className="rg-empty-icon">
+              {isReports ? <FileText size={22} /> : <History size={22} />}
+            </div>
+            <p className="rg-empty-text">
+              Enter a Patient Hospital ID above to retrieve that patient&apos;s{" "}
+              {isReports ? "reports" : "screening history"}.
+            </p>
+          </div>
+        ) : isLoadingClinicalData && sessionScreenings.length === 0 ? (
+          <p className="rg-empty-text">Loading patient screening history...</p>
+        ) : sessionScreenings.length === 0 ? (
           <div className="rg-empty-state">
             <div className="rg-empty-icon">
               {isReports ? <FileText size={22} /> : <History size={22} />}
             </div>
             <p className="rg-empty-text">
               {isReports
-                ? "No reports have been created yet."
-                : "No screenings recorded yet."}
+                ? `No reports have been created yet for ${selectedPatient.full_name} (${selectedPatient.hospital_patient_id}).`
+                : `No screenings recorded yet for ${selectedPatient.full_name} (${selectedPatient.hospital_patient_id}).`}
             </p>
           </div>
         ) : (
@@ -331,6 +446,7 @@ export function DashboardView() {
                   <th>Patient ID</th>
                   <th>Eye</th>
                   <th>Grade</th>
+                  <th>Screened By</th>
                   <th>Date</th>
                   <th>Action</th>
                 </tr>
@@ -345,6 +461,7 @@ export function DashboardView() {
                     <td>
                       Grade {rec.result.predicted_grade} ({rec.result.predicted_label})
                     </td>
+                    <td>{formatPerformingDoctor(rec)}</td>
                     <td>{formatShortTime(rec.timestampIso)}</td>
                     <td>
                       <div className="rg-table-actions">
@@ -402,7 +519,65 @@ export function DashboardView() {
 
           {/* 2. Patient Details section */}
           <section className="rg-glass-section" aria-label="Patient details">
-            <h3 className="rg-card-title">Patient Details</h3>
+            <div className="rg-card-head" style={{ marginBottom: 12 }}>
+              <h3 className="rg-card-title">Patient Details</h3>
+              {selectedPatient && (
+                <button
+                  type="button"
+                  className="rg-btn rg-btn-sm rg-btn-secondary"
+                  onClick={() => {
+                    clearSelectedPatient();
+                    setLookupPatientIdInput("");
+                    setLookupStatusMsg(null);
+                  }}
+                >
+                  Clear Patient
+                </button>
+              )}
+            </div>
+
+            <form
+              onSubmit={handleLookupPatient}
+              noValidate
+              className="rg-patient-form"
+              style={{ marginBottom: 14 }}
+            >
+              <div className="rg-patient-row-primary">
+                <div className="rg-input-group">
+                  <label htmlFor="dashboard-patient-lookup">
+                    Look Up Existing Patient by Hospital ID
+                  </label>
+                  <input
+                    id="dashboard-patient-lookup"
+                    type="text"
+                    placeholder="Enter exact Patient Hospital ID (e.g. 123456)"
+                    value={lookupPatientIdInput}
+                    onChange={(e) => setLookupPatientIdInput(e.target.value)}
+                  />
+                </div>
+                <div className="rg-input-group" style={{ justifyContent: "flex-end" }}>
+                  <button
+                    type="submit"
+                    className="rg-btn rg-btn-secondary"
+                    disabled={isSearchingPatient}
+                  >
+                    {isSearchingPatient ? "Searching..." : "Retrieve Patient History"}
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            {patientLookupError && (
+              <div className="rg-form-message is-error" role="alert">
+                {patientLookupError}
+              </div>
+            )}
+
+            {lookupStatusMsg && (
+              <div className="rg-form-message is-status" role="status">
+                {lookupStatusMsg}
+              </div>
+            )}
 
             {patientError && (
               <div className="rg-form-message is-error" role="alert">
@@ -516,9 +691,13 @@ export function DashboardView() {
             </form>
           </section>
 
-          {/* 3. Recent Screenings section */}
-          <section className="rg-glass-section" aria-label="Recent screenings">
-            <h3 className="rg-card-title">Recent Screenings</h3>
+          {/* 3. Patient Screening History section */}
+          <section className="rg-glass-section" aria-label="Patient screening history">
+            <h3 className="rg-card-title">
+              {selectedPatient
+                ? `Screening History — ${selectedPatient.full_name} (${selectedPatient.hospital_patient_id})`
+                : "Patient Screening History"}
+            </h3>
 
             {clinicalDataError && (
               <div className="rg-form-message is-error" role="alert">
@@ -526,10 +705,18 @@ export function DashboardView() {
               </div>
             )}
 
-            {isLoadingClinicalData && sessionScreenings.length === 0 ? (
-              <p className="rg-muted-line">Loading recent screenings...</p>
+            {!selectedPatient ? (
+              <p className="rg-muted-line">
+                Enter a Patient Hospital ID above to retrieve that patient&apos;s previous screening
+                history.
+              </p>
+            ) : isLoadingClinicalData && sessionScreenings.length === 0 ? (
+              <p className="rg-muted-line">Loading patient screening history...</p>
             ) : sessionScreenings.length === 0 ? (
-              <p className="rg-muted-line">No screenings recorded yet.</p>
+              <p className="rg-muted-line">
+                No previous screenings recorded for {selectedPatient.full_name} (
+                {selectedPatient.hospital_patient_id}).
+              </p>
             ) : (
               <div className="rg-table-wrap rg-table-surface">
                 <table className="rg-table">
@@ -539,12 +726,13 @@ export function DashboardView() {
                       <th>Patient ID</th>
                       <th>Eye</th>
                       <th>Predicted Grade</th>
+                      <th>Screened By</th>
                       <th>Time</th>
                       <th>Open</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {sessionScreenings.slice(0, 5).map((rec) => (
+                    {sessionScreenings.map((rec) => (
                       <tr key={rec.referenceId}>
                         <td>{rec.patient.patientName || "—"}</td>
                         <td className="rg-mono">{rec.patient.patientId || "—"}</td>
@@ -552,6 +740,7 @@ export function DashboardView() {
                         <td>
                           Grade {rec.result.predicted_grade} — {rec.result.predicted_label}
                         </td>
+                        <td>{formatPerformingDoctor(rec)}</td>
                         <td>{formatShortTime(rec.timestampIso)}</td>
                         <td>
                           <div className="rg-table-actions">

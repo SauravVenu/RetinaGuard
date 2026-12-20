@@ -275,6 +275,7 @@ class ScreeningRecordResponse(BaseModel):
     patient_sex: Optional[str] = None
     doctor_id: Optional[str] = None
     doctor_name: Optional[str] = None
+    doctor_login_id: Optional[str] = None
     eye: str
     screened_at: str
     predicted_grade: int

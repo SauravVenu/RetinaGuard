@@ -104,6 +104,7 @@ export interface BackendScreeningRecord {
   patient_sex: string | null;
   doctor_id: string | null;
   doctor_name: string | null;
+  doctor_login_id?: string | null;
   eye: PatientDetails["eye"];
   screened_at: string;
   predicted_grade: number;
@@ -147,6 +148,8 @@ export interface ScreeningRecord {
   doctorNote: string;
   clinicianReviewed: boolean;
   clinicianReviewedAtIso: string | null;
+  performedByDoctorName?: string | null;
+  performedByDoctorId?: string | null;
   storageRefs?: {
     original?: string | null;
     gradcam?: string | null;
