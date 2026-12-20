@@ -408,3 +408,28 @@ def test_account_switching_via_cookie_session_clears_previous_doctor_context(
             == 404
         )
         assert browser_client.get(f"/patients/{pat_id}/screenings").status_code == 404
+
+
+def test_page_refresh_and_frontend_context_never_auto_fetch_patient_history() -> None:
+    """Static regression guard: login/refresh in RetinaGuardContext must never auto-fetch patients or screenings."""
+    repo_root = Path(__file__).resolve().parents[1]
+    ctx_src = (
+        repo_root / "frontend" / "src" / "context" / "RetinaGuardContext.tsx"
+    ).read_text(encoding="utf-8")
+    dash_src = (
+        repo_root / "frontend" / "src" / "components" / "DashboardView.tsx"
+    ).read_text(encoding="utf-8")
+
+    # No browser persistence of selected patient or screenings across refreshes
+    assert "localStorage" not in ctx_src
+    assert "sessionStorage" not in ctx_src
+    # No unscoped listPatients() / listScreenings() auto-hydration on mount or login
+    assert "listPatients(" not in ctx_src
+    assert "listScreenings(" not in ctx_src
+    # Session sequence guard and explicit state clear on login/logout
+    assert "authSessionSeqRef" in ctx_src
+    assert "clearClinicalSessionState()" in ctx_src
+    # Dashboard / Screening History / Reports require selectedPatient before rendering history
+    assert "!selectedPatient" in dash_src
+    assert "lookupPatientAndLoadHistory" in dash_src
+

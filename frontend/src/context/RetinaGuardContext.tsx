@@ -329,6 +329,9 @@ export function RetinaGuardProvider({ children }: { children: React.ReactNode })
       setPatientLookupError(null);
       setClinicalDataError(null);
       setArtifactLoadError(null);
+      setSelectedPatient(null);
+      setSessionScreenings([]);
+      setCurrentRefId(null);
 
       try {
         const found = await lookupPatientByHospitalId(cleanedId);

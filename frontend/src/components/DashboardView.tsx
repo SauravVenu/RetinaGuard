@@ -61,6 +61,14 @@ export function DashboardView() {
   const [isSavingPatient, setIsSavingPatient] = useState(false);
   const [slideIndex, setSlideIndex] = useState(0);
 
+  // Clear local lookup input/messages whenever the authenticated doctor changes
+  useEffect(() => {
+    setLookupPatientIdInput("");
+    setLookupStatusMsg(null);
+    setPatientError(null);
+    setConflictingPatient(null);
+  }, [authenticatedDoctor?.id]);
+
   const formatPerformingDoctor = (rec: {
     performedByDoctorName?: string | null;
     performedByDoctorId?: string | null;
