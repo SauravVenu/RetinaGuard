@@ -15,7 +15,7 @@ import {
   getClinicalInterpretation,
   SHORT_CLINICAL_DISCLAIMER,
 } from "@/services/clinicalInterpretation";
-import { generateAndDownloadClinicalPdf } from "@/services/pdfReport";
+import { formatReviewerLabel, generateAndDownloadClinicalPdf } from "@/services/pdfReport";
 
 function formatDateLong(iso: string): string {
   const date = new Date(iso);
@@ -215,7 +215,7 @@ export function ReportView() {
               <div className="rg-mono">{referenceId}</div>
               <div>{formatDateLong(timestampIso)}</div>
               <span className="rg-sheet-badge">
-                {clinicianReviewed ? "Clinician Reviewed" : "Draft"}
+                {clinicianReviewed ? formatReviewerLabel(currentScreening, profile) : "Draft"}
               </span>
             </div>
           </header>
@@ -242,7 +242,9 @@ export function ReportView() {
                 <dt>Eye / Clinician</dt>
                 <dd>
                   {patient.eye}
-                  {profile.doctorName ? ` · ${profile.doctorName}` : ""}
+                  {currentScreening.performedByDoctorName || profile.doctorName
+                    ? ` · ${currentScreening.performedByDoctorName || profile.doctorName}`
+                    : ""}
                 </dd>
               </div>
             </dl>

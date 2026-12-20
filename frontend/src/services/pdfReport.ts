@@ -133,8 +133,9 @@ export async function buildClinicalPdfReport(
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8.5);
   doc.text(formatReadableDate(record.timestampIso), pageWidth - margin, 18, { align: "right" });
+  const reviewerLabel = formatReviewerLabel(record, profile);
   doc.text(
-    record.clinicianReviewed ? "Status: Reviewed by Clinician" : "Status: Draft (Unreviewed)",
+    record.clinicianReviewed ? reviewerLabel : "Status: Draft (Unreviewed)",
     pageWidth - margin,
     23.5,
     { align: "right" }
@@ -171,7 +172,11 @@ export async function buildClinicalPdfReport(
   doc.text("Review Status:", pageWidth / 2 + 6, y + 13);
   doc.setFont("helvetica", "normal");
   doc.text(
-    profile.doctorName || profile.hospitalIdOrEmail || "Not specified",
+    record.performedByDoctorName ||
+      profile.doctorName ||
+      record.performedByDoctorId ||
+      profile.hospitalIdOrEmail ||
+      "Not specified",
     pageWidth / 2 + 34,
     y + 6
   );
@@ -396,6 +401,20 @@ export async function buildClinicalPdfReport(
     sizeBytes: blob.size,
     blob,
   };
+}
+
+export function formatReviewerLabel(
+  record: Pick<ScreeningRecord, "performedByDoctorName">,
+  profile: Pick<HospitalProfile, "doctorName">
+): string {
+  const rawName = (record.performedByDoctorName || profile.doctorName || "").trim();
+  if (!rawName) {
+    return "Reviewed by Clinician";
+  }
+  const normalized = /^dr\.?\s+/i.test(rawName)
+    ? rawName.replace(/^dr\.?\s+/i, "Dr. ")
+    : `Dr. ${rawName}`;
+  return `Reviewed by ${normalized}`;
 }
 
 export async function generateAndDownloadClinicalPdf(
