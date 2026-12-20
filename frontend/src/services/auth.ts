@@ -96,7 +96,18 @@ export async function submitClinicalLogin(payload: LoginPayload): Promise<AuthOu
     });
 
     if (!res.ok) {
-      const detail = await extractErrorDetail(res, "Invalid Doctor ID or password.");
+      let fallback: string;
+      if (res.status === 401) {
+        fallback = "Invalid Doctor ID or password.";
+      } else if (res.status === 429) {
+        fallback = "Too many sign-in attempts. Please wait a minute and try again.";
+      } else if (res.status >= 500) {
+        fallback =
+          "The authentication service is waking up or temporarily unavailable. Please wait a moment and try again.";
+      } else {
+        fallback = "Sign-in request could not be completed. Please try again.";
+      }
+      const detail = await extractErrorDetail(res, fallback);
       return { ok: false, error: detail };
     }
 
