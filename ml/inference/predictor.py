@@ -13,9 +13,12 @@ screening predictions combining:
 from __future__ import annotations
 
 import base64
+import ctypes
+import gc
 import io
 import math
 import os
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -157,6 +160,17 @@ def _resolve_uncertainty_thresholds(
     return low_conf, high_ent
 
 
+def _reclaim_process_memory() -> None:
+    """Trigger Python GC and (on Linux) best-effort glibc malloc_trim to bound RSS."""
+    gc.collect()
+    if sys.platform == "linux":
+        try:
+            libc = ctypes.CDLL("libc.so.6")
+            libc.malloc_trim(0)
+        except Exception:
+            pass
+
+
 def _rgb_to_png_data_uri(image_rgb: np.ndarray) -> str:
     buf = io.BytesIO()
     Image.fromarray(image_rgb, mode="RGB").save(buf, format="PNG")
@@ -187,6 +201,15 @@ class RetinaGuardPredictor:
         self.model_loaded_from_checkpoint = False
         self.checkpoint_metadata: dict[str, Any] = {}
         self._inference_lock = threading.Lock()
+        # Serialize the complete bytes-to-result pipeline, including decode and preprocessing.
+        self._request_lock = threading.Lock()
+        raw_max_pixels = (os.environ.get("RETINAGUARD_MAX_IMAGE_PIXELS") or "8000000").strip()
+        try:
+            self.max_image_pixels = int(raw_max_pixels)
+        except ValueError as exc:
+            raise RuntimeError("RETINAGUARD_MAX_IMAGE_PIXELS must be a positive integer.") from exc
+        if self.max_image_pixels < 1:
+            raise RuntimeError("RETINAGUARD_MAX_IMAGE_PIXELS must be a positive integer.")
         checkpoint_payload: dict[str, Any] | None = None
 
         if self.checkpoint_path is not None and self.checkpoint_path.is_file():
@@ -261,6 +284,16 @@ class RetinaGuardPredictor:
             raise ValueError("Uploaded image payload is empty.")
         try:
             with Image.open(io.BytesIO(image_bytes)) as img:
+                width, height = img.size
+                pixel_count = int(width) * int(height)
+                if width < 1 or height < 1:
+                    raise ValueError("Uploaded image has invalid dimensions.")
+                if pixel_count > self.max_image_pixels:
+                    raise ValueError(
+                        f"Image dimensions ({width}x{height}) exceed the maximum supported "
+                        f"size of {self.max_image_pixels:,} pixels."
+                    )
+                # Reject excessive decoded images before PIL allocates the full raster.
                 img.load()
                 return np.asarray(img.convert("RGB"), dtype=np.uint8)
         except (UnidentifiedImageError, OSError, ValueError) as exc:
@@ -389,5 +422,15 @@ class RetinaGuardPredictor:
         target_class: int | None = None,
     ) -> dict[str, Any]:
         """Decode image bytes and execute the full screening pipeline."""
-        rgb = self.decode_image_bytes(image_bytes)
-        return self.predict_rgb(rgb, include_gradcam=include_gradcam, target_class=target_class)
+        with self._request_lock:
+            rgb = self.decode_image_bytes(image_bytes)
+            try:
+                return self.predict_rgb(
+                    rgb,
+                    include_gradcam=include_gradcam,
+                    target_class=target_class,
+                )
+            finally:
+                # Do not keep a full-resolution RGB array alive while the next request starts.
+                del rgb
+                _reclaim_process_memory()

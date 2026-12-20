@@ -269,3 +269,164 @@ def test_configuration_driven_uncertainty_threshold_precedence(
             high_entropy_threshold=0.0,
             device="cpu",
         )
+
+
+
+def test_decode_rejects_oversized_raster_before_decode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject decompression-heavy rasters using header dimensions before img.load()."""
+    monkeypatch.setenv("RETINAGUARD_MAX_IMAGE_PIXELS", "1000000")
+    predictor = RetinaGuardPredictor(
+        checkpoint_path=_make_checkpoint(tmp_path),
+        device="cpu",
+    )
+
+    class HeaderOnlyImage:
+        size = (1200, 1200)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def load(self):
+            raise AssertionError("oversized image must be rejected before raster decoding")
+
+        def convert(self, *_args):
+            raise AssertionError("oversized image must be rejected before conversion")
+
+    monkeypatch.setattr(predictor_mod.Image, "open", lambda *_args, **_kwargs: HeaderOnlyImage())
+
+    with pytest.raises(ValueError, match="maximum supported size"):
+        predictor.decode_image_bytes(b"synthetic-image-header")
+
+
+def test_predict_bytes_serializes_decode_and_full_pipeline(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only one full-resolution bytes-to-result pipeline may be active per predictor."""
+    predictor = RetinaGuardPredictor(
+        checkpoint_path=_make_checkpoint(tmp_path),
+        device="cpu",
+    )
+    image = _make_synthetic_fundus()
+    active = 0
+    max_active = 0
+    counter_lock = threading.Lock()
+
+    def _decode(_payload: bytes) -> np.ndarray:
+        nonlocal active, max_active
+        with counter_lock:
+            active += 1
+            max_active = max(max_active, active)
+        time.sleep(0.02)
+        return image
+
+    def _predict_rgb(
+        _image: np.ndarray,
+        *,
+        include_gradcam: bool = True,
+        target_class: int | None = None,
+    ) -> dict:
+        nonlocal active
+        time.sleep(0.02)
+        with counter_lock:
+            active -= 1
+        return {"include_gradcam": include_gradcam, "target_class": target_class}
+
+    monkeypatch.setattr(predictor, "decode_image_bytes", _decode)
+    monkeypatch.setattr(predictor, "predict_rgb", _predict_rgb)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(lambda _idx: predictor.predict_bytes(b"image"), range(6)))
+
+    assert len(results) == 6
+    assert max_active == 1
+    assert active == 0
+
+
+def test_repeated_gradcam_predictions_leave_no_parameter_gradients_or_hooks(
+    tmp_path: Path,
+) -> None:
+    """Repeated Grad-CAM predictions must not retain .grad buffers, hooks, or locks."""
+    predictor = RetinaGuardPredictor(
+        checkpoint_path=_make_checkpoint(tmp_path),
+        device="cpu",
+    )
+    img = _make_synthetic_fundus(seed=11)
+    buf = io.BytesIO()
+    Image.fromarray(img).save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    for _ in range(5):
+        res = predictor.predict_bytes(png_bytes, include_gradcam=True)
+        assert 0 <= res["predicted_grade"] <= 4
+        assert len(res["probabilities"]) == 5
+        assert res["explainability"]["gradcam_overlay_data_uri"] is not None
+
+    # All model parameter gradients must be cleared (None) and zero hooks attached.
+    assert all(p.grad is None for p in predictor.model.parameters())
+    target_layer = predictor.model.get_gradcam_target_layer()
+    assert len(target_layer._forward_hooks) == 0
+    assert len(target_layer._backward_hooks) == 0
+    assert predictor._request_lock.acquire(blocking=False)
+    predictor._request_lock.release()
+    assert predictor._inference_lock.acquire(blocking=False)
+    predictor._inference_lock.release()
+
+
+def test_predict_endpoint_returns_503_when_inference_semaphore_is_busy(
+    tmp_path: Path,
+) -> None:
+    """Waiting /predict requests must receive 503 + Retry-After when the permit is held."""
+    import asyncio
+    from fastapi.testclient import TestClient
+    from backend.main import create_app
+
+    db_url = f"sqlite:///{(tmp_path / 'busy_test.db').as_posix()}"
+    app = create_app(
+        checkpoint_path=str(tmp_path / "missing.pt"),
+        allow_untrained_fallback=True,
+        database_url=db_url,
+        env="test",
+        require_auth=False,
+        storage_dir=str(tmp_path / "storage"),
+    )
+    buf = io.BytesIO()
+    Image.fromarray(_make_synthetic_fundus(seed=3)).save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    with TestClient(app) as client:
+        # Simulate a full semaphore and short wait timeout by replacing wait_for
+        orig_wait_for = asyncio.wait_for
+
+        async def _immediate_timeout(coro, timeout=None):
+            coro.close()
+            raise asyncio.TimeoutError()
+
+        import backend.main as main_mod
+
+        main_mod.asyncio.wait_for = _immediate_timeout
+        try:
+            busy = client.post(
+                "/predict",
+                files={"file": ("fundus.png", png_bytes, "image/png")},
+            )
+            assert busy.status_code == 503
+            assert busy.headers.get("retry-after") == "5"
+            assert "busy" in busy.json()["detail"].lower()
+        finally:
+            main_mod.asyncio.wait_for = orig_wait_for
+
+        # After busy condition clears, /predict succeeds normally and releases the permit
+        ok = client.post(
+            "/predict",
+            files={"file": ("fundus.png", png_bytes, "image/png")},
+        )
+        assert ok.status_code == 200
+        assert not app.state.inference_semaphore.locked()
+

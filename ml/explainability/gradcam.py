@@ -17,10 +17,6 @@ from pathlib import Path
 from typing import Any
 
 import cv2
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
 import torch
 import torch.nn as nn
@@ -168,6 +164,11 @@ def save_gradcam_comparison(
     true_grade: int | None = None,
 ) -> Path:
     """Save a 3-panel Original | Preprocessed | Grad-CAM visual explanation figure."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
     fig, axes = plt.subplots(1, 3, figsize=(11.5, 4.0), dpi=135)
     axes[0].imshow(original_rgb)
     axes[0].set_title(f"Original Fundus\n{id_code}", fontsize=9)
