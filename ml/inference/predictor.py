@@ -13,9 +13,12 @@ screening predictions combining:
 from __future__ import annotations
 
 import base64
+import ctypes
+import gc
 import io
 import math
 import os
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -155,6 +158,17 @@ def _resolve_uncertainty_thresholds(
             f"high_entropy_threshold must be finite and > 0, got {high_ent}."
         )
     return low_conf, high_ent
+
+
+def _reclaim_process_memory() -> None:
+    """Trigger Python GC and (on Linux) best-effort glibc malloc_trim to bound RSS."""
+    gc.collect()
+    if sys.platform == "linux":
+        try:
+            libc = ctypes.CDLL("libc.so.6")
+            libc.malloc_trim(0)
+        except Exception:
+            pass
 
 
 def _rgb_to_png_data_uri(image_rgb: np.ndarray) -> str:
@@ -419,3 +433,4 @@ class RetinaGuardPredictor:
             finally:
                 # Do not keep a full-resolution RGB array alive while the next request starts.
                 del rgb
+                _reclaim_process_memory()
