@@ -377,6 +377,38 @@ def list_screenings(
     ]
 
 
+@router.get("/mine", response_model=list[ScreeningRecordResponse])
+def list_my_screenings(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    doctor: Doctor = Depends(get_current_doctor),
+    db: Session = Depends(get_db),
+) -> list[ScreeningRecordResponse]:
+    """List screenings performed strictly by the authenticated doctor within their hospital."""
+    stmt = (
+        select(ScreeningRecord, Patient)
+        .join(Patient, ScreeningRecord.patient_id == Patient.id)
+        .where(
+            ScreeningRecord.hospital_id == doctor.hospital_id,
+            Patient.hospital_id == doctor.hospital_id,
+            ScreeningRecord.doctor_id == doctor.id,
+        )
+        .order_by(ScreeningRecord.screened_at.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    pairs = db.execute(stmt).all()
+    return [
+        serialize_screening_record(
+            rec,
+            patient=pat,
+            doctor_name=doctor.full_name,
+            doctor_login_id=doctor.hospital_login_id,
+        )
+        for rec, pat in pairs
+    ]
+
+
 @router.get("/{screening_id}", response_model=ScreeningRecordResponse)
 def get_screening_record(
     screening_id: str,
