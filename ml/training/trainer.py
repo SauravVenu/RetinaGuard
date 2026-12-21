@@ -38,6 +38,7 @@ from ml.evaluation.metrics import (
 from ml.preprocessing.fundus import PreprocessingConfig, load_preprocessing_config
 from ml.preprocessing.isolation import compute_train_class_weights
 from ml.training.cache import build_preprocessed_cache
+from ml.training.losses import OrdinalHybridCrossEntropyLoss
 from ml.training.dataset import (
     create_dataloaders,
     load_manifest_rows,
@@ -73,6 +74,7 @@ class TrainingConfig:
     use_class_weights: bool = True
     class_weight_mode: str = "inverse"
     label_smoothing: float = 0.0
+    ordinal_loss_weight: float = 0.0
     early_stopping_patience: int = 4
     selection_metric: str = "macro_f1"
     grad_clip_norm: float = 1.0
@@ -101,6 +103,7 @@ def load_training_config(
         use_class_weights=bool(tr.get("use_class_weights", True)),
         class_weight_mode=str(tr.get("class_weight_mode", "inverse")),
         label_smoothing=float(tr.get("label_smoothing", 0.0)),
+        ordinal_loss_weight=float(tr.get("ordinal_loss_weight", 0.0)),
         early_stopping_patience=int(tr.get("early_stopping_patience", 4)),
         selection_metric=str(tr.get("selection_metric", "macro_f1")),
         grad_clip_norm=float(tr.get("grad_clip_norm", 1.0)),
@@ -234,9 +237,11 @@ def _run_validation_epoch(
     criterion: nn.Module,
     device: torch.device,
 ) -> dict[str, Any]:
-    """Evaluate validation loss and full multi-class metrics."""
+    """Evaluate validation loss (total, CE, ordinal) and full multi-class metrics."""
     model.eval()
     total_loss = 0.0
+    total_ce_loss = 0.0
+    total_ord_loss = 0.0
     total_samples = 0
     y_true: list[int] = []
     y_pred: list[int] = []
@@ -248,10 +253,17 @@ def _run_validation_epoch(
             images = batch["image"].to(device, non_blocking=True)
             labels = batch["label"].to(device, non_blocking=True)
             logits = model(images)
-            loss = criterion(logits, labels)
+            if isinstance(criterion, OrdinalHybridCrossEntropyLoss):
+                loss, ce_loss, ord_loss = criterion.forward_components(logits, labels)
+            else:
+                loss = criterion(logits, labels)
+                ce_loss = loss
+                ord_loss = torch.zeros_like(loss)
 
             batch_n = int(labels.size(0))
             total_loss += float(loss.item()) * batch_n
+            total_ce_loss += float(ce_loss.item()) * batch_n
+            total_ord_loss += float(ord_loss.item()) * batch_n
             total_samples += batch_n
             probs = torch.softmax(logits, dim=-1)
             confs, preds = torch.max(probs, dim=-1)
@@ -261,7 +273,12 @@ def _run_validation_epoch(
             correct_flags.extend((preds == labels).float().cpu().tolist())
 
     metrics = compute_classification_metrics(y_true, y_pred, num_classes=5)
-    metrics["val_loss"] = round(total_loss / max(1, total_samples), 4)
+    denom = max(1, total_samples)
+    metrics["val_loss"] = round(total_loss / denom, 4)
+    metrics["val_ce_loss"] = round(total_ce_loss / denom, 4)
+    metrics["val_ord_loss"] = round(total_ord_loss / denom, 4)
+    metrics["pdr_under_calls_ge2"] = int(sum(1 for t, p in zip(y_true, y_pred) if t == 4 and p <= 2))
+    metrics["all_errors_ge2"] = int(sum(1 for t, p in zip(y_true, y_pred) if abs(t - p) >= 2))
     if confidences:
         conf_arr = np.asarray(confidences, dtype=np.float64)
         corr_arr = np.asarray(correct_flags, dtype=np.float64)
@@ -379,9 +396,11 @@ def train_efficientnet(
             device=resolved_device,
         )
 
-    criterion = nn.CrossEntropyLoss(
+    criterion = OrdinalHybridCrossEntropyLoss(
         weight=weight_tensor,
         label_smoothing=float(training_config.label_smoothing),
+        ordinal_weight=float(training_config.ordinal_loss_weight),
+        num_classes=model_config.num_classes,
     )
     model: RetinaGuardEfficientNet = build_model(model_config).to(resolved_device)
     optimizer = torch.optim.AdamW(
@@ -462,6 +481,8 @@ def train_efficientnet(
         epoch_t0 = time.time()
         model.train()
         running_loss = 0.0
+        running_ce_loss = 0.0
+        running_ord_loss = 0.0
         seen = 0
 
         for batch in loaders["train"]:
@@ -471,7 +492,7 @@ def train_efficientnet(
 
             with torch.amp.autocast("cuda", enabled=use_amp):
                 logits = model(images)
-                loss = criterion(logits, labels)
+                loss, ce_loss, ord_loss = criterion.forward_components(logits, labels)
 
             scaler.scale(loss).backward()
             if training_config.grad_clip_norm > 0:
@@ -482,10 +503,14 @@ def train_efficientnet(
 
             batch_n = int(labels.size(0))
             running_loss += float(loss.item()) * batch_n
+            running_ce_loss += float(ce_loss.item()) * batch_n
+            running_ord_loss += float(ord_loss.item()) * batch_n
             seen += batch_n
 
         scheduler.step()
         train_loss = round(running_loss / max(1, seen), 4)
+        train_ce_loss = round(running_ce_loss / max(1, seen), 4)
+        train_ord_loss = round(running_ord_loss / max(1, seen), 4)
         val_metrics = _run_validation_epoch(model, loaders["val"], criterion, resolved_device)
         current_score = float(val_metrics.get(selection_key, val_metrics["macro_f1"]))
         current_lr = float(optimizer.param_groups[0]["lr"])
@@ -494,12 +519,18 @@ def train_efficientnet(
         epoch_record = {
             "epoch": epoch,
             "train_loss": train_loss,
+            "train_ce_loss": train_ce_loss,
+            "train_ord_loss": train_ord_loss,
             "val_loss": val_metrics["val_loss"],
+            "val_ce_loss": val_metrics["val_ce_loss"],
+            "val_ord_loss": val_metrics["val_ord_loss"],
             "val_accuracy": val_metrics["accuracy"],
             "val_balanced_accuracy": val_metrics["balanced_accuracy"],
             "val_macro_f1": val_metrics["macro_f1"],
             "val_weighted_f1": val_metrics["weighted_f1"],
             "val_qwk": val_metrics["quadratic_weighted_kappa"],
+            "val_pdr_under_calls_ge2": val_metrics["pdr_under_calls_ge2"],
+            "val_all_errors_ge2": val_metrics["all_errors_ge2"],
             "val_per_class": val_metrics["per_class"],
             "learning_rate": current_lr,
             "duration_sec": epoch_sec,
