@@ -71,6 +71,8 @@ class TrainingConfig:
     min_lr: float = 1e-6
     mixed_precision: bool = True
     use_class_weights: bool = True
+    class_weight_mode: str = "inverse"
+    label_smoothing: float = 0.0
     early_stopping_patience: int = 4
     selection_metric: str = "macro_f1"
     grad_clip_norm: float = 1.0
@@ -97,6 +99,8 @@ def load_training_config(
         min_lr=float(tr.get("min_lr", 1e-6)),
         mixed_precision=bool(tr.get("mixed_precision", True)),
         use_class_weights=bool(tr.get("use_class_weights", True)),
+        class_weight_mode=str(tr.get("class_weight_mode", "inverse")),
+        label_smoothing=float(tr.get("label_smoothing", 0.0)),
         early_stopping_patience=int(tr.get("early_stopping_patience", 4)),
         selection_metric=str(tr.get("selection_metric", "macro_f1")),
         grad_clip_norm=float(tr.get("grad_clip_norm", 1.0)),
@@ -107,12 +111,20 @@ def load_training_config(
     )
 
     aug = data.get("augmentation", {})
+    gamma_raw = aug.get("gamma_range")
+    gain_raw = aug.get("channel_gain_range")
     aug_cfg = AugmentationConfig(
         horizontal_flip_prob=float(aug.get("horizontal_flip_prob", 0.5)),
         vertical_flip_prob=float(aug.get("vertical_flip_prob", 0.5)),
         rotation_degrees=float(aug.get("rotation_degrees", 15.0)),
         brightness_jitter=float(aug.get("brightness_jitter", 0.10)),
         contrast_jitter=float(aug.get("contrast_jitter", 0.10)),
+        saturation_jitter=float(aug.get("saturation_jitter", 0.0)),
+        hue_jitter=float(aug.get("hue_jitter", 0.0)),
+        gamma_range=(float(gamma_raw[0]), float(gamma_raw[1])) if gamma_raw else None,
+        gamma_prob=float(aug.get("gamma_prob", 0.0)),
+        channel_gain_range=(float(gain_raw[0]), float(gain_raw[1])) if gain_raw else None,
+        white_balance_prob=float(aug.get("white_balance_prob", 0.0)),
     )
 
     prep_path = data.get("preprocessing", {}).get("config_path", "configs/preprocessing.yaml")
@@ -228,6 +240,8 @@ def _run_validation_epoch(
     total_samples = 0
     y_true: list[int] = []
     y_pred: list[int] = []
+    confidences: list[float] = []
+    correct_flags: list[float] = []
 
     with torch.no_grad():
         for batch in val_loader:
@@ -239,12 +253,28 @@ def _run_validation_epoch(
             batch_n = int(labels.size(0))
             total_loss += float(loss.item()) * batch_n
             total_samples += batch_n
-            preds = torch.argmax(logits, dim=-1)
+            probs = torch.softmax(logits, dim=-1)
+            confs, preds = torch.max(probs, dim=-1)
             y_true.extend(labels.cpu().tolist())
             y_pred.extend(preds.cpu().tolist())
+            confidences.extend(confs.cpu().tolist())
+            correct_flags.extend((preds == labels).float().cpu().tolist())
 
     metrics = compute_classification_metrics(y_true, y_pred, num_classes=5)
     metrics["val_loss"] = round(total_loss / max(1, total_samples), 4)
+    if confidences:
+        conf_arr = np.asarray(confidences, dtype=np.float64)
+        corr_arr = np.asarray(correct_flags, dtype=np.float64)
+        bin_edges = np.linspace(0.0, 1.0, 11)
+        ece = 0.0
+        for lo, hi in zip(bin_edges[:-1], bin_edges[1:]):
+            mask = (conf_arr > lo) & (conf_arr <= hi) if lo > 0 else (conf_arr >= lo) & (conf_arr <= hi)
+            if np.any(mask):
+                ece += (float(np.sum(mask)) / len(conf_arr)) * abs(
+                    float(np.mean(corr_arr[mask])) - float(np.mean(conf_arr[mask]))
+                )
+        metrics["mean_confidence"] = round(float(np.mean(conf_arr)), 4)
+        metrics["ece_10_bin"] = round(float(ece), 4)
     return metrics
 
 
@@ -338,7 +368,10 @@ def train_efficientnet(
     weight_tensor: torch.Tensor | None = None
     if training_config.use_class_weights:
         class_weights_dict = compute_train_class_weights(
-            train_rows, num_classes=model_config.num_classes, strict_train_only=True
+            train_rows,
+            num_classes=model_config.num_classes,
+            strict_train_only=True,
+            mode=training_config.class_weight_mode,
         )
         weight_tensor = torch.tensor(
             [class_weights_dict[c] for c in range(model_config.num_classes)],
@@ -346,7 +379,10 @@ def train_efficientnet(
             device=resolved_device,
         )
 
-    criterion = nn.CrossEntropyLoss(weight=weight_tensor)
+    criterion = nn.CrossEntropyLoss(
+        weight=weight_tensor,
+        label_smoothing=float(training_config.label_smoothing),
+    )
     model: RetinaGuardEfficientNet = build_model(model_config).to(resolved_device)
     optimizer = torch.optim.AdamW(
         model.parameters(),
