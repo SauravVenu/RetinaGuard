@@ -1,78 +1,125 @@
 # RetinaGuard
 
-**RetinaGuard** is an explainable five-class Diabetic Retinopathy (DR) severity-grading research prototype combining a leakage-resistant PyTorch/OpenCV ML pipeline, Grad-CAM explainability, a FastAPI inference backend, and a Next.js web interface.
+**Explainable diabetic retinopathy screening: five-class severity grading with Grad-CAM, served through a hospital-style web app.**
 
-> **Research Prototype Notice:** RetinaGuard is strictly for educational and research prototyping. It is **not** a clinically validated diagnostic system and must not be used for medical diagnosis or patient care.
+[Live demo](https://retina-guard-rho.vercel.app) · [API health](https://retinaguard-api-va5c.onrender.com/health) · [Research report](docs/RESEARCH_AND_EVALUATION_REPORT.md)
 
-## Project Structure
+> **Research prototype.** RetinaGuard is not clinically validated or approved. Do not use it for diagnosis, treatment, triage or patient care.
 
-```text
-RETINA GUARD/
-├── backend/                # FastAPI screening API (GET /health, POST /predict)
-├── frontend/               # Next.js + TypeScript single-image screening UI
-├── ml/
-│   ├── preprocessing/      # Audit, Colab Kaggle recovery, border crop, quality, verified dedup, splits
-│   ├── training/           # EfficientNet-B0 model, transforms, ZIP/dir DataLoaders, AMP trainer
-│   ├── evaluation/         # Pure-NumPy metrics (QWK/macro-F1), internal test, IDRiD/Messidor-2, selection
-│   ├── explainability/     # Grad-CAM on EfficientNet-B0 features[-1] + overlay visualisations
-│   └── inference/          # Singleton predictor with quality checks, uncertainty flags & Grad-CAM
-├── notebooks/
-│   ├── 01_aptos_dataset_audit.ipynb
-│   ├── 02_aptos_splits_and_preprocessing.ipynb
-│   └── 03_train_evaluate_gradcam.ipynb
-├── configs/                # splits.yaml, preprocessing.yaml, model_training.yaml
-├── manifests/splits/       # Version-controlled ID-only split manifests & metadata (NO images)
-├── tests/                  # Automated local synthetic-data & FastAPI integration tests
-├── docs/                   # Architecture, dedup calibration, handoff & research report
-├── artifacts/              # Local-only checkpoints, reports & charts (gitignored)
-└── .env.example            # Environment variable template (never commit .env)
+The backend runs on a free tier, so the first request after an idle period may be slow.
+
+## Features
+
+- **Grading:** EfficientNet-B0 predicts ICDR grades 0–4 (No DR, Mild, Moderate, Severe, Proliferative).
+- **Explainability:** Grad-CAM overlays, class probabilities, image-quality warnings and uncertainty flags.
+- **Workflow:** doctor approval, patient lookup, screening history, clinician review and PDF reports.
+- **Security:** Argon2id, JWT in HttpOnly cookies, CSRF protection, rate limiting, hospital-level isolation, Row-Level Security and private storage.
+
+## Screenshots
+
+| Sign in | Dashboard |
+|---|---|
+| ![Login](docs/screenshots/1-login.png) | ![Dashboard](docs/screenshots/2-dashboard.png) |
+| **Upload** | **Results and Grad-CAM** |
+| ![Upload](docs/screenshots/3-upload.png) | ![Results](docs/screenshots/4-results.png) |
+| **Clinician review** | **PDF report** |
+| ![Review](docs/screenshots/5-review.png) | ![Report](docs/screenshots/6-report.png) |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A[Next.js on Vercel] --> B[FastAPI on Render]
+    B --> C[OpenCV preprocessing]
+    C --> D[EfficientNet-B0 + Grad-CAM]
+    B --> E[(Supabase PostgreSQL)]
+    B --> F[(Private storage)]
 ```
 
-## Five-Class ICDR Grading Scale
+**Stack:** Python, PyTorch, OpenCV, FastAPI, SQLAlchemy, Alembic, Next.js 14, TypeScript, Supabase, Docker, GitHub Actions.
 
-| Grade | Label |
-| --- | --- |
-| 0 | No DR |
-| 1 | Mild |
-| 2 | Moderate |
-| 3 | Severe |
-| 4 | Proliferative DR |
+## Data and preprocessing
 
-## End-to-End Colab-to-Local Workflow
+APTOS 2019 (3,662 images) is split into 2,618 training, 518 validation and 526 internal test images.
 
-1. **Phase 1 (Colab Audit & Leakage-Resistant Splits):** Open `notebooks/01_aptos_dataset_audit.ipynb` or `notebooks/02_aptos_splits_and_preprocessing.ipynb` in Google Colab (with Colab Secret `KAGGLE_API_TOKEN` enabled; Google Drive disabled by default) and click **Run all**. Reuses existing APTOS archives automatically and exports ID-only manifests (`train_ids.csv`, `val_ids.csv`, `test_ids.csv`) without image data.
-2. **Phases 2–6 (Colab GPU Training, Evaluation, Grad-CAM & Selection):** Open `notebooks/03_train_evaluate_gradcam.ipynb` in Google Colab with a GPU runtime and click **Run all**. Trains pretrained EfficientNet-B0 on `train` with train-only class weights, selects best checkpoint by validation `macro_f1`, evaluates once on untouched APTOS internal test + independent IDRiD/Messidor-2 (when attached), generates Grad-CAM overlays, and exports `artifacts/selected_model/final_efficientnet_b0.pt`.
-3. **Phases 7–8 (Local FastAPI + Next.js Screening App):** Download `final_efficientnet_b0.pt` from Colab into local gitignored `artifacts/selected_model/final_efficientnet_b0.pt`, then launch backend and frontend locally.
+- Exact and near-duplicates are grouped using SHA-256, pHash, dHash, masked correlation and SSIM.
+- APTOS has no patient IDs, so the split is duplicate-aware, not patient-level.
+- Images are cropped, padded, resized and normalised with CLAHE and Ben Graham processing.
 
-## Local Setup & Demo Startup (Windows PowerShell)
+## Results
+
+**APTOS validation (518 images)**
+
+| Metric | Baseline V1 | E1 | E2 | E3 |
+|---|---:|---:|---:|---:|
+| Macro-F1 | 0.698 | 0.730 | 0.717 | **0.730** |
+| Accuracy | 0.828 | **0.855** | 0.846 | 0.849 |
+| Balanced accuracy | 0.730 | 0.730 | 0.713 | **0.753** |
+| QWK | 0.876 | 0.880 | 0.883 | **0.894** |
+
+**IDRiD diagnostic evaluation (102 images)**
+
+| Metric | Baseline V1 | E1 | E3 |
+|---|---:|---:|---:|
+| Accuracy | 0.382 | 0.431 | **0.471** |
+| Macro-F1 | 0.357 | 0.374 | **0.445** |
+| QWK | 0.603 | 0.646 | **0.682** |
+
+**The deployed model is Baseline V1.** E3 (300 × 300 input) is experimental and still needs memory benchmarking for the 512 MiB deployment limit. IDRiD was not used for training or model selection, but earlier IDRiD errors influenced the E1 hypotheses, so it is not a blind test.
+
+## Run locally
+
+Requires Python 3.10+, Node.js and Git. Commands are for Windows PowerShell.
 
 ```powershell
-# 1. Python environment
+git clone https://github.com/SauravVenu/RetinaGuard.git
+cd RetinaGuard
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
 
-# 2. Run local automated test suite (no APTOS download required)
-.\.venv\Scripts\python.exe -m pytest tests/ -v
+Configure your environment using `.env.example`, and place the checkpoint at `artifacts/selected_model/final_efficientnet_b0.pt` (not included in Git).
 
-# 3. Start FastAPI backend (port 8000)
-# Place trained checkpoint at artifacts/selected_model/final_efficientnet_b0.pt
-# (For untrained UI smoke testing only: $env:RETINAGUARD_ALLOW_DEMO_FALLBACK="true")
+```powershell
+# Backend (http://127.0.0.1:8000)
 .\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 
-# 4. Start Next.js frontend (port 3000) in a second terminal
+# Frontend, in a second terminal (http://localhost:3000)
 cd frontend
 npm.cmd install
 npm.cmd run dev
 ```
 
+Run tests from the project root:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/ -v
+```
+
+## API
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/health`, `/health/ready` | Service and database status |
+| POST | `/predict` | Grade a retinal image |
+| POST | `/auth/login`, `/auth/logout` | Doctor session |
+| GET | `/auth/me` | Current doctor |
+| GET | `/patients/lookup` | Find a patient by Hospital ID |
+| GET | `/screenings/mine`, `/screenings` | Screening history |
+
+## Limitations
+
+- No clinical validation.
+- Severe and proliferative cases remain difficult.
+
 ## Documentation
 
-- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — Production configuration, Supabase setup, checkpoint provisioning, and backup/recovery runbook
-- [docs/DEPLOYMENT_RENDER_DOCKER.md](docs/DEPLOYMENT_RENDER_DOCKER.md) — CPU-only Docker build, Render blueprint, and 512 MB benchmark results
-- [docs/DEPLOYMENT_VERCEL_FRONTEND.md](docs/DEPLOYMENT_VERCEL_FRONTEND.md) — Vercel Next.js deployment, `/api/backend` same-origin proxy, and security headers
-- [docs/SUPABASE_INTEGRATION.md](docs/SUPABASE_INTEGRATION.md) — Supabase PostgreSQL, RLS, and private Storage developer guide
-- [docs/RESEARCH_AND_EVALUATION_REPORT.md](docs/RESEARCH_AND_EVALUATION_REPORT.md) — full technical & research report
-- [docs/DEDUP_THRESHOLD_CALIBRATION.md](docs/DEDUP_THRESHOLD_CALIBRATION.md) — empirical near-duplicate calibration
-- [docs/PROJECT_ARCHITECTURE.md](docs/PROJECT_ARCHITECTURE.md) — system & Colab-to-local architecture
-- [PROJECT_STATUS.md](PROJECT_STATUS.md) — live implementation, test, and deployment readiness status
+- [Architecture](docs/PROJECT_ARCHITECTURE.md)
+- [Deployment](docs/DEPLOYMENT.md)
+- [Supabase integration](docs/SUPABASE_INTEGRATION.md)
+- [Duplicate calibration](docs/DEDUP_THRESHOLD_CALIBRATION.md)
+
+## Author
+
+[Saurav Venu](https://github.com/SauravVenu)
