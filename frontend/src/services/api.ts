@@ -301,6 +301,14 @@ export async function lookupPatientByHospitalId(
   }
 }
 
+export async function listMyScreenings(): Promise<BackendScreeningRecord[]> {
+  return authedJsonRequest<BackendScreeningRecord[]>(
+    "/screenings/mine",
+    { method: "GET" },
+    "Failed to load your screening history"
+  );
+}
+
 export async function listPatientScreenings(
   patientId: string
 ): Promise<BackendScreeningRecord[]> {

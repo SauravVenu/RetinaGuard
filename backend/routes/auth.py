@@ -9,7 +9,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.auth import (
@@ -126,16 +126,24 @@ def login_doctor(
 ) -> LoginResponse:
     """Authenticate an active doctor by Doctor ID and password and issue a signed JWT."""
     doctor_id = payload.doctor_id
-    matches = db.execute(
-        select(Doctor).where(func.lower(Doctor.hospital_login_id) == doctor_id.lower())
-    ).scalars().all()
-    if len(matches) != 1:
+    try:
+        matches = db.execute(
+            select(Doctor).where(func.lower(Doctor.hospital_login_id) == doctor_id.lower())
+        ).scalars().all()
+        if len(matches) != 1:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=GENERIC_LOGIN_ERROR,
+            )
+        doctor = matches[0]
+        hospital = db.get(Hospital, doctor.hospital_id)
+    except HTTPException:
+        raise
+    except SQLAlchemyError as exc:
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=GENERIC_LOGIN_ERROR,
-        )
-    doctor = matches[0]
-    hospital = db.get(Hospital, doctor.hospital_id)
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication service is temporarily unavailable. Please try again in a moment.",
+        ) from exc
 
     if doctor is None or hospital is None or not verify_password(payload.password, doctor.password_hash):
         raise HTTPException(

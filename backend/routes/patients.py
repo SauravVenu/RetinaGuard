@@ -313,7 +313,12 @@ def list_patient_screenings(
         .order_by(ScreeningRecord.screened_at.desc())
     ).scalars().all()
 
-    doctor_ids = {r.doctor_id for r in rows if r.doctor_id}
+    doctor_ids = {
+        did
+        for r in rows
+        for did in (r.doctor_id, r.reviewed_by_doctor_id)
+        if did
+    }
     doctors_by_id: dict[str, tuple[str, str]] = {}
     if doctor_ids:
         doc_rows = db.execute(
@@ -332,6 +337,12 @@ def list_patient_screenings(
             else None,
             doctor_login_id=doctors_by_id[rec.doctor_id][1]
             if rec.doctor_id and rec.doctor_id in doctors_by_id
+            else None,
+            reviewed_by_doctor_name=doctors_by_id[rec.reviewed_by_doctor_id][0]
+            if rec.reviewed_by_doctor_id and rec.reviewed_by_doctor_id in doctors_by_id
+            else None,
+            reviewed_by_doctor_login_id=doctors_by_id[rec.reviewed_by_doctor_id][1]
+            if rec.reviewed_by_doctor_id and rec.reviewed_by_doctor_id in doctors_by_id
             else None,
         )
         for rec in rows
