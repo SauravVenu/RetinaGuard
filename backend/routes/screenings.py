@@ -649,6 +649,32 @@ async def upload_screening_report_pdf(
     rec, patient = _get_hospital_screening_and_patient_or_404(
         db, screening_id=screening_id, hospital_id=doctor.hospital_id
     )
+    strict_report_validation = bool(
+        getattr(request.app.state, "require_patient_for_predict", False)
+    )
+    if rec.predicted_grade is None or not (0 <= int(rec.predicted_grade) <= 4):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Cannot store report: screening does not have a valid completed prediction.",
+        )
+    if strict_report_validation:
+        if not (rec.original_image_storage_ref or rec.original_filename):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Cannot store report: screening is missing an uploaded retinal image.",
+            )
+        if (
+            not (patient.full_name or "").strip()
+            or not (patient.hospital_patient_id or "").strip()
+            or patient.age is None
+            or not (1 <= int(patient.age) <= 120)
+            or not (patient.sex or "").strip()
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Cannot store report: patient record is missing mandatory details (name, hospital ID, age 1-120, sex).",
+            )
+        validate_eye_value(rec.eye)
     content_type = (file.content_type or "").split(";", 1)[0].strip().lower()
     if content_type != "application/pdf":
         raise HTTPException(

@@ -8,7 +8,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { useRetinaGuard } from "@/context/RetinaGuardContext";
-import { validatePatientDetails } from "@/utils/patientValidation";
+import { hasValidPersistedPatient, validatePatientDetails } from "@/utils/patientValidation";
 import { uploadScreeningReportPdf } from "@/services/api";
 import {
   getClinicalInterpretation,
@@ -77,11 +77,23 @@ export function ReportView() {
   const handleGeneratePdf = async () => {
     if (generatingLockRef.current) return;
     const patientCheck = validatePatientDetails(currentScreening.patient);
-    if (!currentScreening.screeningRecordId || !patientCheck.valid) {
+    const hasPersistedPatient = hasValidPersistedPatient(currentScreening.patient);
+    const hasUploadedImage = Boolean(
+      currentScreening.originalImageDataUrl || currentScreening.fileName?.trim()
+    );
+    const hasValidPrediction = Boolean(
+      currentScreening.screeningRecordId?.trim() &&
+        typeof currentScreening.result?.predicted_grade === "number" &&
+        currentScreening.result.predicted_grade >= 0 &&
+        currentScreening.result.predicted_grade <= 4
+    );
+    if (!hasPersistedPatient || !hasUploadedImage || !hasValidPrediction) {
       setPdfError(
-        !currentScreening.screeningRecordId
-          ? "Cannot generate a clinical PDF without a persisted screening record."
-          : `Cannot generate PDF: ${patientCheck.error}`
+        !hasPersistedPatient
+          ? `Cannot generate PDF: ${patientCheck.error || "Valid persisted patient details are required."}`
+          : !hasUploadedImage
+          ? "Cannot generate PDF: an uploaded retinal image is required."
+          : "Cannot generate PDF: a completed, persisted screening record is required."
       );
       return;
     }

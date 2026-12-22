@@ -7,13 +7,13 @@ import {
   Clock,
   FileText,
   Info,
-  ScanEye,
 } from "lucide-react";
 import { useRetinaGuard } from "@/context/RetinaGuardContext";
 import {
   getClinicalInterpretation,
   SHORT_CLINICAL_DISCLAIMER,
 } from "@/services/clinicalInterpretation";
+import { hasValidPersistedPatient, validatePatientDetails } from "@/utils/patientValidation";
 
 type InspectionTab = "side-by-side" | "original" | "preprocessed" | "gradcam";
 
@@ -37,6 +37,7 @@ export function ResultsView() {
     refreshScreeningArtifact,
   } = useRetinaGuard();
   const [viewTab, setViewTab] = useState<InspectionTab>("side-by-side");
+  const [reportBlockMsg, setReportBlockMsg] = useState<string | null>(null);
 
   if (!currentScreening) {
     return (
@@ -46,9 +47,9 @@ export function ResultsView() {
           <button
             type="button"
             className="rg-btn rg-btn-primary"
-            onClick={() => setActiveSection("upload")}
+            onClick={() => setActiveSection("dashboard")}
           >
-            New Screening
+            Go to Dashboard
           </button>
         </div>
       </section>
@@ -56,6 +57,36 @@ export function ResultsView() {
   }
 
   const { result, originalImageDataUrl, referenceId, timestampIso, patient } = currentScreening;
+  const patientValidation = validatePatientDetails(patient);
+  const hasPersistedPatient = hasValidPersistedPatient(patient);
+  const hasUploadedImage = Boolean(
+    originalImageDataUrl || currentScreening.fileName?.trim()
+  );
+  const hasPersistedScreening = Boolean(
+    currentScreening.screeningRecordId?.trim() &&
+      typeof result?.predicted_grade === "number" &&
+      result.predicted_grade >= 0 &&
+      result.predicted_grade <= 4
+  );
+  const canGenerateReport = hasPersistedPatient && hasUploadedImage && hasPersistedScreening;
+  const missingReportReason = !hasPersistedPatient
+    ? patientValidation.error || "Complete and save all required patient details on the Dashboard first."
+    : !hasUploadedImage
+    ? "Upload a retinal fundus image before generating a report."
+    : !hasPersistedScreening
+    ? "Complete retinal screening analysis and persist the screening record before generating a report."
+    : null;
+
+  const handleGenerateReportClick = () => {
+    if (!canGenerateReport) {
+      setReportBlockMsg(
+        missingReportReason || "Complete patient details, image upload, and screening analysis first."
+      );
+      return;
+    }
+    setReportBlockMsg(null);
+    setActiveSection("report");
+  };
   const hasGradcam = Boolean(result.explainability.gradcam_overlay_data_uri);
   const activeTab: InspectionTab =
     viewTab === "gradcam" && !hasGradcam ? "preprocessed" : viewTab;
@@ -84,16 +115,10 @@ export function ResultsView() {
         <div className="rg-results-actions">
           <button
             type="button"
-            className="rg-btn rg-btn-secondary"
-            onClick={() => setActiveSection("upload")}
-          >
-            <ScanEye size={15} aria-hidden="true" />
-            <span>New Screening</span>
-          </button>
-          <button
-            type="button"
             className="rg-btn rg-btn-primary"
-            onClick={() => setActiveSection("report")}
+            disabled={!canGenerateReport}
+            title={missingReportReason || "Generate clinical report"}
+            onClick={handleGenerateReportClick}
           >
             <FileText size={15} aria-hidden="true" />
             <span>Generate Report</span>
@@ -101,6 +126,13 @@ export function ResultsView() {
           </button>
         </div>
       </div>
+
+      {(reportBlockMsg || missingReportReason) && (
+        <div className="rg-alert rg-alert-warning" role="alert">
+          <AlertTriangle size={16} aria-hidden="true" />
+          <span>{reportBlockMsg || missingReportReason}</span>
+        </div>
+      )}
 
       {/* Primary Grade Banner */}
       <section className="rg-grade-hero">
