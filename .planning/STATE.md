@@ -5,14 +5,13 @@
 See: .planning/PROJECT.md (updated 2026-12-14)
 
 **Core value:** Deliver an honest, leakage-free, explainable DR severity-grading prototype that prioritizes real-world generalization and transparent error reporting over inflated benchmark accuracy.
-**Current focus:** Phase 1 — Leakage-Free Data Pipeline & Quality-Checked Preprocessing
+**Current focus:** Phase 12 — Final Application Testing and Release
 
 ## Current Position
 
-Phase: 1 of 4 (Leakage-Free Data Pipeline & Quality-Checked Preprocessing)
-Plan: 0 of 2 in current phase
-Status: Planning
-Last activity: 2026-12-14 — Roadmap & requirements updated with approval corrections; planning Phase 1
+Phase: Phase 11 completed; Phase 12 is next
+Status: Ready to start Phase 12
+Last activity: 2026-12-22 — Phase 11 completed and frozen; ready for Phase 12 (Final Application Testing and Release)
 
 Progress: [░░░░░░░░░░] 0%
 
@@ -69,6 +68,14 @@ None yet.
 
 ## Session Continuity
 
-Last session: 2026-12-14 15:35
-Stopped at: Completed `/gsd-new-project` roadmap draft awaiting approval
-Resume file: None
+Last session: 2026-12-22
+Stopped at: Phase 11 completed; E3 primary experimental candidate, E1 backup, Baseline V1 preserved as historical production reference. Ready to start Phase 12 (Final Application Testing and Release).
+Resume file: `docs/PHASE11_FINAL_REPORT.md`
+
+### Phase 11 Closure Snapshot (2026-12-22)
+- **Primary Experimental Candidate:** E3 (`300×300`, Epoch 6, APTOS Val Macro-F1 `0.7304`, SHA-256 `2A4CE9DF8A5F9092F5AB77BA1082207654EB434D084A14C1CD0593727DBF1E62`)
+- **Backup Candidate:** E1 (`224×224`, Epoch 11, APTOS Val Macro-F1 `0.7296`, SHA-256 `CAC69180C04740BCCEFAC3DD2735ADAA5A34D58D6943137458CB873EA1E4C5B9`)
+- **Not Selected:** E2 (`224×224` + ordinal loss, APTOS Val Macro-F1 `0.7169`, artifacts retained)
+- **Permanent Historical Reference (Deployed):** Baseline V1 (`224×224`, Epoch 9, APTOS Val Macro-F1 `0.6984`, SHA-256 `38C747096AE1155287989DFD99795823E4B2EE5691CAC3C75058EA253C5FFAE6`)
+- **Diagnostic External Validation (IDRiD Clean Test, `n = 102`):** Complete (diagnostic only, not blind confirmation)
+- **Pending:** Official Messidor-2 dataset access/licensing for blind independent external validation; no production model promotion performed.
