@@ -2,12 +2,13 @@
 
 import React, { useState } from "react";
 import {
+  ArrowLeft,
+  ArrowRight,
   FileText,
   History,
   LayoutDashboard,
   LogOut,
   Menu,
-  ScanEye,
   ShieldCheck,
   X,
 } from "lucide-react";
@@ -45,11 +46,11 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
 
   const pageTitle =
     activeSection === "upload"
-      ? "New Screening"
+      ? "Upload the Photo"
       : activeSection === "results"
       ? "Screening Results"
       : activeSection === "report"
-      ? "Clinical Report"
+      ? "Reports"
       : dashboardTab === "history"
       ? "Screening History"
       : dashboardTab === "reports"
@@ -57,6 +58,37 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
       : dashboardTab === "approvals"
       ? "Doctor Approvals"
       : "Dashboard";
+
+  const isDashboardOverview = activeSection === "dashboard" && dashboardTab === "overview";
+  const isUploadPage = activeSection === "upload";
+  const isResultsPage = activeSection === "results";
+  const isHistoryPage = activeSection === "dashboard" && dashboardTab === "history";
+  const isReportsPage =
+    activeSection === "report" || (activeSection === "dashboard" && dashboardTab === "reports");
+  const isApprovalsPage = activeSection === "dashboard" && dashboardTab === "approvals";
+
+  const headerBackAction = isDashboardOverview
+    ? null
+    : isUploadPage
+    ? { label: "Back to Dashboard", onClick: () => goDashboardTab("overview") }
+    : isResultsPage
+    ? { label: "Back to Upload the Photo", onClick: () => goSection("upload") }
+    : isHistoryPage
+    ? { label: "Back to Dashboard", onClick: () => goDashboardTab("overview") }
+    : isReportsPage
+    ? { label: "Back to Upload the Photo", onClick: () => goSection("upload") }
+    : isApprovalsPage
+    ? { label: "Back to Dashboard", onClick: () => goDashboardTab("overview") }
+    : null;
+
+  const headerForwardAction =
+    isUploadPage || isResultsPage
+      ? {
+          label: "Forward to Reports",
+          onClick: () =>
+            currentScreening ? goSection("report") : goDashboardTab("reports"),
+        }
+      : null;
 
   return (
     <div className="rg-app-layout">
@@ -97,17 +129,6 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
           >
             <LayoutDashboard size={17} aria-hidden="true" />
             <span>Dashboard</span>
-          </button>
-
-          <button
-            type="button"
-            className={`rg-nav-item ${
-              activeSection === "upload" || activeSection === "results" ? "is-active" : ""
-            }`}
-            onClick={() => goSection("upload")}
-          >
-            <ScanEye size={17} aria-hidden="true" />
-            <span>New Screening</span>
           </button>
 
           <button
@@ -190,6 +211,33 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
             </button>
             <h1 className="rg-topbar-title">{pageTitle}</h1>
           </div>
+
+          {(headerBackAction || headerForwardAction) && (
+            <div className="rg-topbar-nav" role="navigation" aria-label="Page navigation">
+              {headerBackAction && (
+                <button
+                  type="button"
+                  className="rg-topbar-arrow-btn"
+                  aria-label={headerBackAction.label}
+                  title={headerBackAction.label}
+                  onClick={headerBackAction.onClick}
+                >
+                  <ArrowLeft size={18} aria-hidden="true" />
+                </button>
+              )}
+              {headerForwardAction && (
+                <button
+                  type="button"
+                  className="rg-topbar-arrow-btn"
+                  aria-label={headerForwardAction.label}
+                  title={headerForwardAction.label}
+                  onClick={headerForwardAction.onClick}
+                >
+                  <ArrowRight size={18} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          )}
         </header>
 
         <main
