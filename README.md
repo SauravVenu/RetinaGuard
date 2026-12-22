@@ -282,6 +282,21 @@ RetinaGuard demonstrates an end-to-end application of deep learning, explainable
 
 It is a research prototype rather than a clinically validated medical device. External generalization, resource optimization and further validation remain ongoing areas of development.
 
+## Limitations
+
+- **Clinical Validation:** RetinaGuard has not yet undergone clinical validation or regulatory approval.
+- **External Generalization:** Model performance may vary across datasets due to differences in imaging conditions and patient populations.
+- **Class Imbalance:** Limited representation of severe cases can affect classification performance for minority classes.
+- **Deployment Constraints:** Experimental models require further memory and inference-speed testing before production deployment.
+
+### Future Development
+
+- Benchmark model inference time and memory consumption across deployment environments.
+- Improve class balancing and minority-class classification performance.
+- Evaluate model generalization using additional independent retinal datasets.
+- Improve prediction calibration and uncertainty estimation.
+- Strengthen automated testing, monitoring and deployment reliability.
+
 ## Documentation
 
 - [Project Architecture](docs/PROJECT_ARCHITECTURE.md)
