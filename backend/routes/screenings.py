@@ -658,11 +658,34 @@ async def upload_screening_report_pdf(
             detail="Cannot store report: screening does not have a valid completed prediction.",
         )
     if strict_report_validation:
-        if not (rec.original_image_storage_ref or rec.original_filename):
+        original_ref = (rec.original_image_storage_ref or "").strip()
+        if not original_ref:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="Cannot store report: screening is missing an uploaded retinal image.",
+                detail="Cannot store report: screening is missing a verified uploaded retinal image reference.",
             )
+        try:
+            verified_original_ref = validate_screening_artifact_path(
+                original_ref,
+                expected_hospital_id=doctor.hospital_id,
+                expected_patient_id=patient.id,
+                expected_screening_id=rec.id,
+                artifact_kind="original",
+            )
+            storage_check = _get_storage(request)
+            orig_bytes, _ = storage_check.download_bytes(verified_original_ref)
+            if not orig_bytes:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Cannot store report: referenced original retinal image is empty.",
+                )
+        except HTTPException:
+            raise
+        except (StoragePathError, StorageError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Cannot store report: referenced original retinal image could not be verified in private storage.",
+            ) from exc
         if (
             not (patient.full_name or "").strip()
             or not (patient.hospital_patient_id or "").strip()

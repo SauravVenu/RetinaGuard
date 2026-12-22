@@ -60,7 +60,7 @@ export function ResultsView() {
   const patientValidation = validatePatientDetails(patient);
   const hasPersistedPatient = hasValidPersistedPatient(patient);
   const hasUploadedImage = Boolean(
-    originalImageDataUrl || currentScreening.fileName?.trim()
+    originalImageDataUrl && originalImageDataUrl.trim()
   );
   const hasPersistedScreening = Boolean(
     currentScreening.screeningRecordId?.trim() &&

@@ -140,12 +140,29 @@ def test_backend_report_pdf_enforcement_all_conditions(tmp_path: Path) -> None:
             model_version="v1",
             original_filename="other.png",
         )
-        db.add_all([sc_incomplete_patient, sc_no_image, sc_other_hosp])
+        sc_filename_only = ScreeningRecord(
+            hospital_id=ids["hosp_a"],
+            patient_id=p_valid.id,
+            doctor_id=ids["doc_a"],
+            reference_id="RG-FNAME-ONLY-001",
+            eye="Right Eye (OD)",
+            predicted_grade=2,
+            predicted_label="Moderate",
+            confidence=0.84,
+            is_uncertain=False,
+            probabilities_json='{"0":0.04,"1":0.08,"2":0.84,"3":0.02,"4":0.02}',
+            model_architecture="efficientnet_b0",
+            model_version="v1",
+            original_filename="spoofed_filename.png",
+            original_image_storage_ref=None,
+        )
+        db.add_all([sc_incomplete_patient, sc_no_image, sc_other_hosp, sc_filename_only])
         db.commit()
         valid_patient_id = p_valid.id
         inc_sc_id = sc_incomplete_patient.id
         no_img_sc_id = sc_no_image.id
         other_sc_id = sc_other_hosp.id
+        fname_only_sc_id = sc_filename_only.id
 
     with TestClient(app) as client:
         # 1. Direct unauthenticated call -> 401
@@ -194,6 +211,14 @@ def test_backend_report_pdf_enforcement_all_conditions(tmp_path: Path) -> None:
         )
         assert r_no_img.status_code == 422
 
+        # 5b. Filename populated but original_image_storage_ref is NULL -> 422
+        r_fname_only = client.post(
+            f"/screenings/{fname_only_sc_id}/report",
+            files={"file": ("report.pdf", pdf_bytes, "application/pdf")},
+            headers=headers,
+        )
+        assert r_fname_only.status_code == 422
+
         # 6. Complete valid workflow (saved patient + uploaded image + completed prediction) -> 200
         pred = client.post(
             "/predict",
@@ -227,3 +252,8 @@ def test_results_view_removes_new_screening_and_enforces_report_guard() -> None:
     assert "hasValidPersistedPatient" in results_src
     assert "hasPersistedScreening" in results_src
     assert "hasValidPersistedPatient" in report_src
+    # Frontend must NOT accept fileName alone as proof of an uploaded image.
+    assert "currentScreening.fileName" not in results_src
+    assert "currentScreening.fileName" not in report_src
+    assert "originalImageDataUrl && originalImageDataUrl.trim()" in results_src
+    assert "currentScreening.originalImageDataUrl && currentScreening.originalImageDataUrl.trim()" in report_src

@@ -79,7 +79,7 @@ export function ReportView() {
     const patientCheck = validatePatientDetails(currentScreening.patient);
     const hasPersistedPatient = hasValidPersistedPatient(currentScreening.patient);
     const hasUploadedImage = Boolean(
-      currentScreening.originalImageDataUrl || currentScreening.fileName?.trim()
+      currentScreening.originalImageDataUrl && currentScreening.originalImageDataUrl.trim()
     );
     const hasValidPrediction = Boolean(
       currentScreening.screeningRecordId?.trim() &&
