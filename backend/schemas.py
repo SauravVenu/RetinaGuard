@@ -296,6 +296,9 @@ class ScreeningRecordResponse(BaseModel):
     doctor_note: str
     clinician_reviewed: bool
     clinician_reviewed_at: Optional[str] = None
+    reviewed_by_doctor_id: Optional[str] = None
+    reviewed_by_doctor_name: Optional[str] = None
+    reviewed_by_doctor_login_id: Optional[str] = None
     created_at: str
     updated_at: str
 

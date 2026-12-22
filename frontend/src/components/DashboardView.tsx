@@ -413,27 +413,21 @@ export function DashboardView() {
           </div>
         )}
 
-        {!selectedPatient ? (
-          <div className="rg-empty-state">
-            <div className="rg-empty-icon">
-              {isReports ? <FileText size={22} /> : <History size={22} />}
-            </div>
-            <p className="rg-empty-text">
-              Enter a Patient Hospital ID above to retrieve that patient&apos;s{" "}
-              {isReports ? "reports" : "screening history"}.
-            </p>
-          </div>
-        ) : isLoadingClinicalData && sessionScreenings.length === 0 ? (
-          <p className="rg-empty-text">Loading patient screening history...</p>
+        {isLoadingClinicalData && sessionScreenings.length === 0 ? (
+          <p className="rg-empty-text">Loading screening history...</p>
         ) : sessionScreenings.length === 0 ? (
           <div className="rg-empty-state">
             <div className="rg-empty-icon">
               {isReports ? <FileText size={22} /> : <History size={22} />}
             </div>
             <p className="rg-empty-text">
-              {isReports
-                ? `No reports have been created yet for ${selectedPatient.full_name} (${selectedPatient.hospital_patient_id}).`
-                : `No screenings recorded yet for ${selectedPatient.full_name} (${selectedPatient.hospital_patient_id}).`}
+              {selectedPatient
+                ? isReports
+                  ? `No reports have been created yet for ${selectedPatient.full_name} (${selectedPatient.hospital_patient_id}).`
+                  : `No screenings recorded yet for ${selectedPatient.full_name} (${selectedPatient.hospital_patient_id}).`
+                : isReports
+                ? "You have not created any reports yet. Enter a Patient Hospital ID above to look up a patient's hospital history."
+                : "You have not performed any screenings yet. Enter a Patient Hospital ID above to look up a patient's hospital history."}
             </p>
           </div>
         ) : (
@@ -691,12 +685,12 @@ export function DashboardView() {
             </form>
           </section>
 
-          {/* 3. Patient Screening History section */}
-          <section className="rg-glass-section" aria-label="Patient screening history">
+          {/* 3. Screening History section (Doctor's own screenings by default, or full patient history after explicit lookup) */}
+          <section className="rg-glass-section" aria-label="Screening history">
             <h3 className="rg-card-title">
               {selectedPatient
                 ? `Screening History — ${selectedPatient.full_name} (${selectedPatient.hospital_patient_id})`
-                : "Patient Screening History"}
+                : "Your Recent Screenings"}
             </h3>
 
             {clinicalDataError && (
@@ -705,17 +699,13 @@ export function DashboardView() {
               </div>
             )}
 
-            {!selectedPatient ? (
-              <p className="rg-muted-line">
-                Enter a Patient Hospital ID above to retrieve that patient&apos;s previous screening
-                history.
-              </p>
-            ) : isLoadingClinicalData && sessionScreenings.length === 0 ? (
-              <p className="rg-muted-line">Loading patient screening history...</p>
+            {isLoadingClinicalData && sessionScreenings.length === 0 ? (
+              <p className="rg-muted-line">Loading screening history...</p>
             ) : sessionScreenings.length === 0 ? (
               <p className="rg-muted-line">
-                No previous screenings recorded for {selectedPatient.full_name} (
-                {selectedPatient.hospital_patient_id}).
+                {selectedPatient
+                  ? `No previous screenings recorded for ${selectedPatient.full_name} (${selectedPatient.hospital_patient_id}).`
+                  : "No screenings performed by your account yet. Enter a Patient Hospital ID above to look up an existing patient's history."}
               </p>
             ) : (
               <div className="rg-table-wrap rg-table-surface">

@@ -125,6 +125,9 @@ export interface BackendScreeningRecord {
   doctor_note: string;
   clinician_reviewed: boolean;
   clinician_reviewed_at: string | null;
+  reviewed_by_doctor_id?: string | null;
+  reviewed_by_doctor_name?: string | null;
+  reviewed_by_doctor_login_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -150,6 +153,8 @@ export interface ScreeningRecord {
   clinicianReviewedAtIso: string | null;
   performedByDoctorName?: string | null;
   performedByDoctorId?: string | null;
+  reviewedByDoctorName?: string | null;
+  reviewedByDoctorId?: string | null;
   storageRefs?: {
     original?: string | null;
     gradcam?: string | null;

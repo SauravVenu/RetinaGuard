@@ -150,6 +150,8 @@ def serialize_screening_record(
     patient: Patient,
     doctor_name: Optional[str] = None,
     doctor_login_id: Optional[str] = None,
+    reviewed_by_doctor_name: Optional[str] = None,
+    reviewed_by_doctor_login_id: Optional[str] = None,
 ) -> ScreeningRecordResponse:
     probs = [ClassProbability(**item) for item in (rec.probabilities_json or [])]
     return ScreeningRecordResponse(
@@ -186,6 +188,9 @@ def serialize_screening_record(
         clinician_reviewed_at=(
             rec.clinician_reviewed_at.isoformat() if rec.clinician_reviewed_at else None
         ),
+        reviewed_by_doctor_id=rec.reviewed_by_doctor_id,
+        reviewed_by_doctor_name=reviewed_by_doctor_name,
+        reviewed_by_doctor_login_id=reviewed_by_doctor_login_id,
         created_at=rec.created_at.isoformat(),
         updated_at=rec.updated_at.isoformat(),
     )
@@ -282,6 +287,7 @@ def create_screening_record(
         doctor_note=payload.doctor_note.strip(),
         clinician_reviewed=(cleaned_status == "reviewed"),
         clinician_reviewed_at=(datetime.now(timezone.utc) if cleaned_status == "reviewed" else None),
+        reviewed_by_doctor_id=(doctor.id if cleaned_status == "reviewed" else None),
     )
     try:
         saved = _commit_screening_with_reference_retry(db, record)
@@ -295,6 +301,10 @@ def create_screening_record(
         patient=patient,
         doctor_name=doctor.full_name,
         doctor_login_id=doctor.hospital_login_id,
+        reviewed_by_doctor_name=(doctor.full_name if cleaned_status == "reviewed" else None),
+        reviewed_by_doctor_login_id=(
+            doctor.hospital_login_id if cleaned_status == "reviewed" else None
+        ),
     )
 
 
@@ -352,7 +362,12 @@ def list_screenings(
     stmt = stmt.order_by(ScreeningRecord.screened_at.desc()).limit(limit).offset(offset)
     pairs = db.execute(stmt).all()
 
-    doctor_ids = {rec.doctor_id for rec, _ in pairs if rec.doctor_id}
+    doctor_ids = {
+        did
+        for rec, _ in pairs
+        for did in (rec.doctor_id, rec.reviewed_by_doctor_id)
+        if did
+    }
     doctors_by_id: dict[str, tuple[str, str]] = {}
     if doctor_ids:
         doc_rows = db.execute(
@@ -371,6 +386,60 @@ def list_screenings(
             else None,
             doctor_login_id=doctors_by_id[rec.doctor_id][1]
             if rec.doctor_id and rec.doctor_id in doctors_by_id
+            else None,
+            reviewed_by_doctor_name=doctors_by_id[rec.reviewed_by_doctor_id][0]
+            if rec.reviewed_by_doctor_id and rec.reviewed_by_doctor_id in doctors_by_id
+            else None,
+            reviewed_by_doctor_login_id=doctors_by_id[rec.reviewed_by_doctor_id][1]
+            if rec.reviewed_by_doctor_id and rec.reviewed_by_doctor_id in doctors_by_id
+            else None,
+        )
+        for rec, pat in pairs
+    ]
+
+
+@router.get("/mine", response_model=list[ScreeningRecordResponse])
+def list_my_screenings(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    doctor: Doctor = Depends(get_current_doctor),
+    db: Session = Depends(get_db),
+) -> list[ScreeningRecordResponse]:
+    """List screenings performed strictly by the authenticated doctor within their hospital."""
+    stmt = (
+        select(ScreeningRecord, Patient)
+        .join(Patient, ScreeningRecord.patient_id == Patient.id)
+        .where(
+            ScreeningRecord.hospital_id == doctor.hospital_id,
+            Patient.hospital_id == doctor.hospital_id,
+            ScreeningRecord.doctor_id == doctor.id,
+        )
+        .order_by(ScreeningRecord.screened_at.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    pairs = db.execute(stmt).all()
+    reviewer_ids = {rec.reviewed_by_doctor_id for rec, _ in pairs if rec.reviewed_by_doctor_id}
+    reviewers_by_id: dict[str, tuple[str, str]] = {}
+    if reviewer_ids:
+        rev_rows = db.execute(
+            select(Doctor.id, Doctor.full_name, Doctor.hospital_login_id).where(
+                Doctor.id.in_(reviewer_ids)
+            )
+        ).all()
+        reviewers_by_id = {did: (name, login_id) for did, name, login_id in rev_rows}
+
+    return [
+        serialize_screening_record(
+            rec,
+            patient=pat,
+            doctor_name=doctor.full_name,
+            doctor_login_id=doctor.hospital_login_id,
+            reviewed_by_doctor_name=reviewers_by_id[rec.reviewed_by_doctor_id][0]
+            if rec.reviewed_by_doctor_id and rec.reviewed_by_doctor_id in reviewers_by_id
+            else None,
+            reviewed_by_doctor_login_id=reviewers_by_id[rec.reviewed_by_doctor_id][1]
+            if rec.reviewed_by_doctor_id and rec.reviewed_by_doctor_id in reviewers_by_id
             else None,
         )
         for rec, pat in pairs
@@ -400,11 +469,14 @@ def get_screening_record(
         )
     rec, patient = row
     doc = db.get(Doctor, rec.doctor_id) if rec.doctor_id else None
+    reviewer = db.get(Doctor, rec.reviewed_by_doctor_id) if rec.reviewed_by_doctor_id else None
     return serialize_screening_record(
         rec,
         patient=patient,
         doctor_name=doc.full_name if doc else None,
         doctor_login_id=doc.hospital_login_id if doc else None,
+        reviewed_by_doctor_name=reviewer.full_name if reviewer else None,
+        reviewed_by_doctor_login_id=reviewer.hospital_login_id if reviewer else None,
     )
 
 
@@ -454,6 +526,7 @@ def update_screening_record(
     if requested_reviewed is not None:
         rec.clinician_reviewed = requested_reviewed
         rec.clinician_reviewed_at = now if requested_reviewed else None
+        rec.reviewed_by_doctor_id = doctor.id if requested_reviewed else None
         if requested_status is not None:
             rec.status = requested_status
         elif requested_reviewed and rec.status == "completed":
@@ -466,9 +539,11 @@ def update_screening_record(
             rec.clinician_reviewed = True
             if rec.clinician_reviewed_at is None:
                 rec.clinician_reviewed_at = now
+            rec.reviewed_by_doctor_id = doctor.id
         elif requested_status == "completed":
             rec.clinician_reviewed = False
             rec.clinician_reviewed_at = None
+            rec.reviewed_by_doctor_id = None
 
     rec.updated_at = now
     try:
@@ -482,11 +557,14 @@ def update_screening_record(
     db.refresh(rec)
 
     doc = db.get(Doctor, rec.doctor_id) if rec.doctor_id else None
+    reviewer = db.get(Doctor, rec.reviewed_by_doctor_id) if rec.reviewed_by_doctor_id else None
     return serialize_screening_record(
         rec,
         patient=patient,
         doctor_name=doc.full_name if doc else None,
         doctor_login_id=doc.hospital_login_id if doc else None,
+        reviewed_by_doctor_name=reviewer.full_name if reviewer else None,
+        reviewed_by_doctor_login_id=reviewer.hospital_login_id if reviewer else None,
     )
 
 
@@ -630,11 +708,14 @@ async def upload_screening_report_pdf(
 
     db.refresh(rec)
     doc = db.get(Doctor, rec.doctor_id) if rec.doctor_id else None
+    reviewer = db.get(Doctor, rec.reviewed_by_doctor_id) if rec.reviewed_by_doctor_id else None
     return serialize_screening_record(
         rec,
         patient=patient,
         doctor_name=doc.full_name if doc else None,
         doctor_login_id=doc.hospital_login_id if doc else None,
+        reviewed_by_doctor_name=reviewer.full_name if reviewer else None,
+        reviewed_by_doctor_login_id=reviewer.hospital_login_id if reviewer else None,
     )
 
 

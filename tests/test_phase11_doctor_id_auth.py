@@ -487,3 +487,58 @@ def test_bootstrap_admin_enforces_global_doctor_id_uniqueness(tmp_path: Path) ->
             password="StrongAdminPass#2026!",
             database_url=db_url,
         )
+
+
+def test_transient_database_error_returns_503_not_401_and_subsequent_login_succeeds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify transient DB failures during /auth/login return 503 (never false 401) and recovery succeeds."""
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import Session
+
+    app, db_url = _create_app(tmp_path)
+    with TestClient(app) as client:
+        bootstrap_first_hospital_admin(
+            hospital_code="ASTER",
+            hospital_name="Aster Hospital",
+            login_id="SP1234",
+            full_name="Dr. Sourav Venu",
+            password="SpAdminPassword#2026!",
+            database_url=db_url,
+        )
+
+        # Repeated valid logins succeed consistently
+        for _ in range(3):
+            ok = client.post(
+                "/auth/login",
+                json={"doctor_id": "SP1234", "password": "SpAdminPassword#2026!"},
+            )
+            assert ok.status_code == 200
+
+        # Simulate transient database outage on login -> MUST return 503, NOT 401
+        orig_execute = Session.execute
+
+        def _transient_db_failure(self, *args, **kwargs):
+            raise OperationalError("SELECT 1", {}, Exception("connection timed out"))
+
+        monkeypatch.setattr(Session, "execute", _transient_db_failure)
+        outage = client.post(
+            "/auth/login",
+            json={"doctor_id": "SP1234", "password": "SpAdminPassword#2026!"},
+        )
+        assert outage.status_code == 503
+        assert "temporarily unavailable" in outage.json()["detail"].lower()
+        assert "invalid" not in outage.json()["detail"].lower()
+
+        # Restore DB -> immediate subsequent login succeeds and /auth/me restores session
+        monkeypatch.setattr(Session, "execute", orig_execute)
+        recovered = client.post(
+            "/auth/login",
+            json={"doctor_id": "SP1234", "password": "SpAdminPassword#2026!"},
+        )
+        assert recovered.status_code == 200
+        me = client.get("/auth/me")
+        assert me.status_code == 200
+        assert me.json()["hospital_login_id"] == "SP1234"
+
