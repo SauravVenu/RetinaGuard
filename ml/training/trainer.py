@@ -21,7 +21,7 @@ import platform
 import random
 import subprocess
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -136,6 +136,8 @@ def load_training_config(
         if Path(prep_path).is_file()
         else PreprocessingConfig(target_size=model_cfg.image_size)
     )
+    if prep_cfg.target_size != model_cfg.image_size:
+        prep_cfg = replace(prep_cfg, target_size=model_cfg.image_size)
     return model_cfg, train_cfg, aug_cfg, prep_cfg
 
 
