@@ -40,6 +40,7 @@ export function ReportView() {
     setActiveSection,
     updateCurrentDoctorNote,
     setCurrentClinicianReviewed,
+    isSavingScreeningUpdate,
     screeningSaveError,
   } = useRetinaGuard();
 
@@ -81,10 +82,17 @@ export function ReportView() {
 
   const reviewerLabel = formatReviewerLabel(currentScreening);
   const reviewerIdLabel = formatReviewerDoctorId(currentScreening);
-  const hasPersistedReviewer = Boolean(reviewerLabel && reviewerIdLabel);
+  const isSavingReviewerDetails = Boolean(clinicianReviewed && isSavingScreeningUpdate);
+  const hasPersistedReviewer = Boolean(
+    !isSavingScreeningUpdate && reviewerLabel && reviewerIdLabel
+  );
 
   const handleGeneratePdf = async () => {
     if (generatingLockRef.current) return;
+    if (isSavingReviewerDetails) {
+      setPdfError("Saving reviewer details. Please wait before generating the PDF.");
+      return;
+    }
     if (clinicianReviewed && !hasPersistedReviewer) {
       setPdfError(
         "Cannot generate reviewed PDF: reviewing doctor name and Doctor ID have not finished saving to the server."
@@ -150,8 +158,8 @@ export function ReportView() {
           <button
             type="button"
             className="rg-btn rg-btn-primary"
-            disabled={isGenerating}
-            aria-busy={isGenerating}
+            disabled={isGenerating || isSavingReviewerDetails}
+            aria-busy={isGenerating || isSavingReviewerDetails}
             onClick={() => void handleGeneratePdf()}
           >
             {isGenerating ? (
@@ -168,6 +176,13 @@ export function ReportView() {
           </button>
         </div>
       </div>
+
+      {isSavingReviewerDetails && (
+        <div className="rg-inline-alert is-info" role="status">
+          <Loader2 size={16} className="rg-spin" aria-hidden="true" />
+          <span>Saving reviewer details. Please wait before generating the PDF.</span>
+        </div>
+      )}
 
       {pdfError && (
         <div className="rg-inline-alert is-error" role="alert">

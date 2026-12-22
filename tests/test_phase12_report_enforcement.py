@@ -276,3 +276,19 @@ def test_results_view_removes_new_screening_and_enforces_report_guard() -> None:
     assert "Draft — Not Reviewed" in pdf_src
     assert "Draft — Not Reviewed" in report_src
     assert "clinicianReviewed && !hasPersistedReviewer" in report_src
+
+
+def test_report_view_blocks_reviewed_pdf_while_reviewer_save_in_progress() -> None:
+    """Optimistic reviewer name/ID must NOT enable PDF generation while PATCH is in flight."""
+    report_src = (REPO_ROOT / "frontend" / "src" / "components" / "ReportView.tsx").read_text(
+        encoding="utf-8"
+    )
+    assert "isSavingScreeningUpdate" in report_src
+    assert "const isSavingReviewerDetails = Boolean(clinicianReviewed && isSavingScreeningUpdate);" in report_src
+    assert "!isSavingScreeningUpdate && reviewerLabel && reviewerIdLabel" in report_src
+    assert "disabled={isGenerating || isSavingReviewerDetails}" in report_src
+    assert "Saving reviewer details. Please wait before generating the PDF." in report_src
+    # Guard must run before buildClinicalPdfReport.
+    guard_pos = report_src.index("if (isSavingReviewerDetails)")
+    build_pos = report_src.index("await buildClinicalPdfReport(")
+    assert guard_pos < build_pos
