@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { ArrowRight, FileText, History, ShieldCheck } from "lucide-react";
 import { useRetinaGuard } from "@/context/RetinaGuardContext";
+import { validatePatientDetails } from "@/utils/patientValidation";
 import {
   approveDoctorAccount,
   disableDoctorAccount,
@@ -171,12 +172,9 @@ export function DashboardView() {
     setPatientError(null);
     setConflictingPatient(null);
 
-    if (!draftPatient.patientName.trim()) {
-      setPatientError("Enter the patient name to start a screening.");
-      return;
-    }
-    if (!draftPatient.patientId.trim()) {
-      setPatientError("Enter the patient ID to start a screening.");
+    const validation = validatePatientDetails(draftPatient);
+    if (!validation.valid) {
+      setPatientError(validation.error || "Enter all required patient details to start a screening.");
       return;
     }
 

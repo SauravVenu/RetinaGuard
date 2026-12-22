@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { useRetinaGuard } from "@/context/RetinaGuardContext";
+import { hasValidPersistedPatient } from "@/utils/patientValidation";
 
 interface WorkspaceShellProps {
   children: React.ReactNode;
@@ -25,6 +26,7 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
     setActiveSection,
     dashboardTab,
     setDashboardTab,
+    draftPatient,
     currentScreening,
     profile,
     signOut,
@@ -63,32 +65,47 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
   const isUploadPage = activeSection === "upload";
   const isResultsPage = activeSection === "results";
   const isHistoryPage = activeSection === "dashboard" && dashboardTab === "history";
-  const isReportsPage =
-    activeSection === "report" || (activeSection === "dashboard" && dashboardTab === "reports");
+  const isReportsListPage = activeSection === "dashboard" && dashboardTab === "reports";
+  const isIndividualReportPage = activeSection === "report";
   const isApprovalsPage = activeSection === "dashboard" && dashboardTab === "approvals";
+  const hasValidPatient = hasValidPersistedPatient(draftPatient);
 
   const headerBackAction = isDashboardOverview
     ? null
     : isUploadPage
-    ? { label: "Back to Dashboard", onClick: () => goDashboardTab("overview") }
+    ? { label: "Back to Dashboard", disabled: false, onClick: () => goDashboardTab("overview") }
     : isResultsPage
-    ? { label: "Back to Upload the Photo", onClick: () => goSection("upload") }
+    ? {
+        label: "Back to Upload the Photo",
+        disabled: !hasValidPatient,
+        onClick: () => goSection("upload"),
+      }
     : isHistoryPage
-    ? { label: "Back to Dashboard", onClick: () => goDashboardTab("overview") }
-    : isReportsPage
-    ? { label: "Back to Upload the Photo", onClick: () => goSection("upload") }
+    ? { label: "Back to Dashboard", disabled: false, onClick: () => goDashboardTab("overview") }
+    : isReportsListPage
+    ? {
+        label: "Back to Upload the Photo",
+        disabled: !hasValidPatient,
+        onClick: () => goSection("upload"),
+      }
+    : isIndividualReportPage
+    ? {
+        label: "Back to Results",
+        disabled: !currentScreening,
+        onClick: () => setActiveSection("results"),
+      }
     : isApprovalsPage
-    ? { label: "Back to Dashboard", onClick: () => goDashboardTab("overview") }
+    ? { label: "Back to Dashboard", disabled: false, onClick: () => goDashboardTab("overview") }
     : null;
 
-  const headerForwardAction =
-    isUploadPage || isResultsPage
-      ? {
-          label: "Forward to Reports",
-          onClick: () =>
-            currentScreening ? goSection("report") : goDashboardTab("reports"),
-        }
-      : null;
+  const headerForwardAction = isUploadPage
+    ? {
+        label: "Forward to Reports",
+        disabled: false,
+        onClick: () =>
+          currentScreening ? goSection("report") : goDashboardTab("reports"),
+      }
+    : null;
 
   return (
     <div className="rg-app-layout">
@@ -220,9 +237,11 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
                   className="rg-topbar-arrow-btn"
                   aria-label={headerBackAction.label}
                   title={headerBackAction.label}
+                  disabled={headerBackAction.disabled}
                   onClick={headerBackAction.onClick}
                 >
-                  <ArrowLeft size={18} aria-hidden="true" />
+                  <ArrowLeft size={16} aria-hidden="true" />
+                  <span>{headerBackAction.label}</span>
                 </button>
               )}
               {headerForwardAction && (
@@ -231,9 +250,11 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
                   className="rg-topbar-arrow-btn"
                   aria-label={headerForwardAction.label}
                   title={headerForwardAction.label}
+                  disabled={headerForwardAction.disabled}
                   onClick={headerForwardAction.onClick}
                 >
-                  <ArrowRight size={18} aria-hidden="true" />
+                  <span>{headerForwardAction.label}</span>
+                  <ArrowRight size={16} aria-hidden="true" />
                 </button>
               )}
             </div>

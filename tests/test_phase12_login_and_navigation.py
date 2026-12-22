@@ -50,6 +50,7 @@ def _setup_two_synthetic_doctors(tmp_path: Path):
         allow_untrained_fallback=True,
         database_url=db_url,
         require_auth=True,
+        require_patient_for_predict=True,
         jwt_secret="phase12-synthetic-jwt-secret-key-32bytes!",
         env="test",
         storage_dir=str(tmp_path / "private_storage"),
@@ -148,11 +149,9 @@ def test_frontend_navigation_and_login_status_contracts() -> None:
     assert "Forward to Reports" in shell_src
     assert "rg-topbar-nav" in shell_src
 
-    # UploadView guards direct access without saved patientRecordId + name + ID.
+    # UploadView guards direct access via hasValidPersistedPatient (patientRecordId + 5 mandatory fields).
     assert "hasValidSavedPatientContext" in upload_src
-    assert "draftPatient.patientRecordId?.trim()" in upload_src
-    assert "draftPatient.patientName?.trim()" in upload_src
-    assert "draftPatient.patientId?.trim()" in upload_src
+    assert "hasValidPersistedPatient" in upload_src
     assert "Patient Details Required" in upload_src
     assert "Go to Dashboard" in upload_src
 
@@ -176,3 +175,107 @@ def test_frontend_navigation_and_login_status_contracts() -> None:
     assert "res.status === 401" in auth_src
     assert "res.status === 429" in auth_src
     assert "res.status >= 500" in auth_src
+
+    # Individual Report moves "Back to Results" to WorkspaceShell top-right header & removes duplicate.
+    report_src = (REPO_ROOT / "frontend" / "src" / "components" / "ReportView.tsx").read_text(
+        encoding="utf-8"
+    )
+    assert "Back to Results" in shell_src
+    assert "Back to Results" not in report_src
+    assert "validatePatientDetails" in report_src
+    assert "screeningRecordId" in report_src
+
+    # Patient validation utility enforces all 5 mandatory fields.
+    val_src = (REPO_ROOT / "frontend" / "src" / "utils" / "patientValidation.ts").read_text(
+        encoding="utf-8"
+    )
+    for token in (
+        "Patient Name is required.",
+        "Patient Hospital ID is required.",
+        "Age must be an integer between 1 and 120.",
+        "Sex must be explicitly selected.",
+        "Eye must be explicitly selected.",
+    ):
+        assert token in val_src
+
+
+def test_authenticated_predict_requires_valid_complete_same_hospital_patient(tmp_path: Path) -> None:
+    import io
+    from PIL import Image
+    from backend.models import Patient
+
+    app, session_factory = _setup_two_synthetic_doctors(tmp_path)
+    with session_factory() as db:
+        hosp_a = db.query(Hospital).filter(Hospital.code == "SYN01").one()
+        hosp_b = Hospital(name="Other Hospital", code="SYN02")
+        db.add(hosp_b)
+        db.flush()
+        p_valid = Patient(
+            hospital_id=hosp_a.id,
+            hospital_patient_id="PAT-100",
+            full_name="Valid Patient",
+            age=52,
+            sex="Female",
+        )
+        p_incomplete = Patient(
+            hospital_id=hosp_a.id,
+            hospital_patient_id="PAT-101",
+            full_name="Incomplete Patient",
+            age=None,
+            sex=None,
+        )
+        p_other_hosp = Patient(
+            hospital_id=hosp_b.id,
+            hospital_patient_id="PAT-200",
+            full_name="Cross Hospital Patient",
+            age=60,
+            sex="Male",
+        )
+        db.add_all([p_valid, p_incomplete, p_other_hosp])
+        db.commit()
+        valid_id, incomplete_id, other_id = p_valid.id, p_incomplete.id, p_other_hosp.id
+
+    buf = io.BytesIO()
+    Image.new("RGB", (256, 256), color=(140, 80, 60)).save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    with TestClient(app) as client:
+        login = client.post(
+            "/auth/login",
+            json={"doctor_id": "SYN1001", "password": "SynPass!1001"},
+        )
+        assert login.status_code == 200
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+        # 1. Missing patient_id -> 422
+        r_missing = client.post(
+            "/predict",
+            files={"file": ("fundus.png", png_bytes, "image/png")},
+            headers=headers,
+        )
+        assert r_missing.status_code == 422
+
+        # 2. Cross-hospital patient_id -> 404
+        r_cross = client.post(
+            f"/predict?patient_id={other_id}",
+            files={"file": ("fundus.png", png_bytes, "image/png")},
+            headers=headers,
+        )
+        assert r_cross.status_code == 404
+
+        # 3. Incomplete patient record (missing age/sex) -> 422
+        r_inc = client.post(
+            f"/predict?patient_id={incomplete_id}",
+            files={"file": ("fundus.png", png_bytes, "image/png")},
+            headers=headers,
+        )
+        assert r_inc.status_code == 422
+
+        # 4. Valid complete same-hospital patient -> 200
+        r_ok = client.post(
+            f"/predict?patient_id={valid_id}&include_gradcam=false",
+            files={"file": ("fundus.png", png_bytes, "image/png")},
+            headers=headers,
+        )
+        assert r_ok.status_code == 200
+        assert r_ok.json()["screening_record_id"] is not None

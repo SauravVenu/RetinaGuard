@@ -11,6 +11,7 @@ import {
   UploadCloud,
 } from "lucide-react";
 import { useRetinaGuard } from "@/context/RetinaGuardContext";
+import { hasValidPersistedPatient } from "@/utils/patientValidation";
 import {
   fileToDataUrl,
   MAX_UPLOAD_BYTES,
@@ -22,12 +23,11 @@ export function hasValidSavedPatientContext(draftPatient: {
   patientRecordId?: string | null;
   patientName?: string | null;
   patientId?: string | null;
+  age?: string | number | null;
+  sex?: string | null;
+  eye?: string | null;
 }): boolean {
-  return Boolean(
-    draftPatient.patientRecordId?.trim() &&
-      draftPatient.patientName?.trim() &&
-      draftPatient.patientId?.trim()
-  );
+  return hasValidPersistedPatient(draftPatient);
 }
 
 export function UploadView() {
