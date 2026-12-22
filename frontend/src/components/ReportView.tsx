@@ -14,7 +14,11 @@ import {
   getClinicalInterpretation,
   SHORT_CLINICAL_DISCLAIMER,
 } from "@/services/clinicalInterpretation";
-import { formatReviewerLabel, generateAndDownloadClinicalPdf } from "@/services/pdfReport";
+import {
+  buildClinicalPdfReport,
+  formatReviewerLabel,
+  triggerClinicalPdfDownload,
+} from "@/services/pdfReport";
 
 function formatDateLong(iso: string): string {
   const date = new Date(iso);
@@ -103,32 +107,24 @@ export function ReportView() {
     setPdfSuccessMsg(null);
 
     try {
-      const pdfResult = await generateAndDownloadClinicalPdf(currentScreening, profile);
-      let archiveNote = "";
-      if (currentScreening.screeningRecordId) {
-        try {
-          await uploadScreeningReportPdf(
-            currentScreening.screeningRecordId,
-            pdfResult.blob,
-            pdfResult.filename
-          );
-          archiveNote = " Archived to private hospital storage.";
-        } catch (archiveErr) {
-          setPdfError(
-            archiveErr instanceof Error
-              ? `PDF downloaded locally, but private archive upload failed: ${archiveErr.message}`
-              : "PDF downloaded locally, but private archive upload failed."
-          );
-        }
-      }
+      // 1. Build PDF Blob in memory without triggering browser download yet.
+      const pdfResult = await buildClinicalPdfReport(currentScreening, profile);
+      // 2. Backend validates patient, screening, and private storage image before archiving.
+      await uploadScreeningReportPdf(
+        currentScreening.screeningRecordId!,
+        pdfResult.blob,
+        pdfResult.filename
+      );
+      // 3. Only trigger browser download AFTER backend validation & archiving succeed.
+      triggerClinicalPdfDownload(pdfResult);
       setPdfSuccessMsg(
-        `PDF downloaded: ${pdfResult.filename} (${(pdfResult.sizeBytes / 1024).toFixed(1)} KB).${archiveNote}`
+        `PDF archived and downloaded: ${pdfResult.filename} (${(pdfResult.sizeBytes / 1024).toFixed(1)} KB).`
       );
     } catch (err) {
       setPdfError(
         err instanceof Error
-          ? `PDF generation failed: ${err.message}`
-          : "PDF generation failed. Please try again."
+          ? `Report generation blocked: ${err.message}`
+          : "Report generation failed backend validation. PDF was not downloaded."
       );
     } finally {
       generatingLockRef.current = false;

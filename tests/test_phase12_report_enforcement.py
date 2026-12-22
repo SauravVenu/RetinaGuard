@@ -257,3 +257,9 @@ def test_results_view_removes_new_screening_and_enforces_report_guard() -> None:
     assert "currentScreening.fileName" not in report_src
     assert "originalImageDataUrl && originalImageDataUrl.trim()" in results_src
     assert "currentScreening.originalImageDataUrl && currentScreening.originalImageDataUrl.trim()" in report_src
+    # ReportView must build PDF -> upload/validate on backend -> download ONLY after backend succeeds.
+    assert "generateAndDownloadClinicalPdf" not in report_src
+    build_pos = report_src.index("await buildClinicalPdfReport(")
+    upload_pos = report_src.index("await uploadScreeningReportPdf(")
+    download_pos = report_src.index("triggerClinicalPdfDownload(pdfResult)")
+    assert build_pos < upload_pos < download_pos
