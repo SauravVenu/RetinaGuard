@@ -416,15 +416,10 @@ export function formatReviewerLabel(
   return `Reviewed by ${normalized}`;
 }
 
-export async function generateAndDownloadClinicalPdf(
-  record: ScreeningRecord,
-  profile: HospitalProfile
-): Promise<GeneratedPdfResult> {
+export function triggerClinicalPdfDownload(result: GeneratedPdfResult): void {
   if (typeof window === "undefined" || typeof document === "undefined") {
     throw new Error("PDF download is only available in the browser.");
   }
-
-  const result = await buildClinicalPdfReport(record, profile);
   const blobUrl = URL.createObjectURL(result.blob);
   const anchor = document.createElement("a");
   anchor.href = blobUrl;
@@ -437,6 +432,13 @@ export async function generateAndDownloadClinicalPdf(
   window.setTimeout(() => {
     URL.revokeObjectURL(blobUrl);
   }, 15_000);
+}
 
+export async function generateAndDownloadClinicalPdf(
+  record: ScreeningRecord,
+  profile: HospitalProfile
+): Promise<GeneratedPdfResult> {
+  const result = await buildClinicalPdfReport(record, profile);
+  triggerClinicalPdfDownload(result);
   return result;
 }

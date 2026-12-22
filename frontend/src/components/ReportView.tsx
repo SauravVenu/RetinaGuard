@@ -8,13 +8,17 @@ import {
   Loader2,
 } from "lucide-react";
 import { useRetinaGuard } from "@/context/RetinaGuardContext";
-import { validatePatientDetails } from "@/utils/patientValidation";
+import { hasValidPersistedPatient, validatePatientDetails } from "@/utils/patientValidation";
 import { uploadScreeningReportPdf } from "@/services/api";
 import {
   getClinicalInterpretation,
   SHORT_CLINICAL_DISCLAIMER,
 } from "@/services/clinicalInterpretation";
-import { formatReviewerLabel, generateAndDownloadClinicalPdf } from "@/services/pdfReport";
+import {
+  buildClinicalPdfReport,
+  formatReviewerLabel,
+  triggerClinicalPdfDownload,
+} from "@/services/pdfReport";
 
 function formatDateLong(iso: string): string {
   const date = new Date(iso);
@@ -77,11 +81,23 @@ export function ReportView() {
   const handleGeneratePdf = async () => {
     if (generatingLockRef.current) return;
     const patientCheck = validatePatientDetails(currentScreening.patient);
-    if (!currentScreening.screeningRecordId || !patientCheck.valid) {
+    const hasPersistedPatient = hasValidPersistedPatient(currentScreening.patient);
+    const hasUploadedImage = Boolean(
+      currentScreening.originalImageDataUrl && currentScreening.originalImageDataUrl.trim()
+    );
+    const hasValidPrediction = Boolean(
+      currentScreening.screeningRecordId?.trim() &&
+        typeof currentScreening.result?.predicted_grade === "number" &&
+        currentScreening.result.predicted_grade >= 0 &&
+        currentScreening.result.predicted_grade <= 4
+    );
+    if (!hasPersistedPatient || !hasUploadedImage || !hasValidPrediction) {
       setPdfError(
-        !currentScreening.screeningRecordId
-          ? "Cannot generate a clinical PDF without a persisted screening record."
-          : `Cannot generate PDF: ${patientCheck.error}`
+        !hasPersistedPatient
+          ? `Cannot generate PDF: ${patientCheck.error || "Valid persisted patient details are required."}`
+          : !hasUploadedImage
+          ? "Cannot generate PDF: an uploaded retinal image is required."
+          : "Cannot generate PDF: a completed, persisted screening record is required."
       );
       return;
     }
@@ -91,32 +107,24 @@ export function ReportView() {
     setPdfSuccessMsg(null);
 
     try {
-      const pdfResult = await generateAndDownloadClinicalPdf(currentScreening, profile);
-      let archiveNote = "";
-      if (currentScreening.screeningRecordId) {
-        try {
-          await uploadScreeningReportPdf(
-            currentScreening.screeningRecordId,
-            pdfResult.blob,
-            pdfResult.filename
-          );
-          archiveNote = " Archived to private hospital storage.";
-        } catch (archiveErr) {
-          setPdfError(
-            archiveErr instanceof Error
-              ? `PDF downloaded locally, but private archive upload failed: ${archiveErr.message}`
-              : "PDF downloaded locally, but private archive upload failed."
-          );
-        }
-      }
+      // 1. Build PDF Blob in memory without triggering browser download yet.
+      const pdfResult = await buildClinicalPdfReport(currentScreening, profile);
+      // 2. Backend validates patient, screening, and private storage image before archiving.
+      await uploadScreeningReportPdf(
+        currentScreening.screeningRecordId!,
+        pdfResult.blob,
+        pdfResult.filename
+      );
+      // 3. Only trigger browser download AFTER backend validation & archiving succeed.
+      triggerClinicalPdfDownload(pdfResult);
       setPdfSuccessMsg(
-        `PDF downloaded: ${pdfResult.filename} (${(pdfResult.sizeBytes / 1024).toFixed(1)} KB).${archiveNote}`
+        `PDF archived and downloaded: ${pdfResult.filename} (${(pdfResult.sizeBytes / 1024).toFixed(1)} KB).`
       );
     } catch (err) {
       setPdfError(
         err instanceof Error
-          ? `PDF generation failed: ${err.message}`
-          : "PDF generation failed. Please try again."
+          ? `Report generation blocked: ${err.message}`
+          : "Report generation failed backend validation. PDF was not downloaded."
       );
     } finally {
       generatingLockRef.current = false;

@@ -649,6 +649,55 @@ async def upload_screening_report_pdf(
     rec, patient = _get_hospital_screening_and_patient_or_404(
         db, screening_id=screening_id, hospital_id=doctor.hospital_id
     )
+    strict_report_validation = bool(
+        getattr(request.app.state, "require_patient_for_predict", False)
+    )
+    if rec.predicted_grade is None or not (0 <= int(rec.predicted_grade) <= 4):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Cannot store report: screening does not have a valid completed prediction.",
+        )
+    if strict_report_validation:
+        original_ref = (rec.original_image_storage_ref or "").strip()
+        if not original_ref:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Cannot store report: screening is missing a verified uploaded retinal image reference.",
+            )
+        try:
+            verified_original_ref = validate_screening_artifact_path(
+                original_ref,
+                expected_hospital_id=doctor.hospital_id,
+                expected_patient_id=patient.id,
+                expected_screening_id=rec.id,
+                artifact_kind="original",
+            )
+            storage_check = _get_storage(request)
+            orig_bytes, _ = storage_check.download_bytes(verified_original_ref)
+            if not orig_bytes:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Cannot store report: referenced original retinal image is empty.",
+                )
+        except HTTPException:
+            raise
+        except (StoragePathError, StorageError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Cannot store report: referenced original retinal image could not be verified in private storage.",
+            ) from exc
+        if (
+            not (patient.full_name or "").strip()
+            or not (patient.hospital_patient_id or "").strip()
+            or patient.age is None
+            or not (1 <= int(patient.age) <= 120)
+            or not (patient.sex or "").strip()
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Cannot store report: patient record is missing mandatory details (name, hospital ID, age 1-120, sex).",
+            )
+        validate_eye_value(rec.eye)
     content_type = (file.content_type or "").split(";", 1)[0].strip().lower()
     if content_type != "application/pdf":
         raise HTTPException(
