@@ -1,142 +1,297 @@
 # RetinaGuard
 
-**Explainable diabetic retinopathy screening: five-class severity grading with Grad-CAM, served through a hospital-style web app.**
+### Explainable AI-Powered Diabetic Retinopathy Screening Platform
 
-[Live demo](https://retina-guard-rho.vercel.app) · [API health](https://retinaguard-api-va5c.onrender.com/health) · [Research report](docs/RESEARCH_AND_EVALUATION_REPORT.md)
+A full-stack medical AI application that classifies diabetic retinopathy into five severity levels using EfficientNet-B0, provides Grad-CAM visual explanations, and supports a hospital-style screening and clinician review workflow.
 
-> **Research prototype.** RetinaGuard is not clinically validated or approved. Do not use it for diagnosis, treatment, triage or patient care.
+\<p align="center">
 
-The backend runs on a free tier, so the first request after an idle period may be slow.
+**[Live Demo](https://retina-guard-rho.vercel.app) · [Backend API](https://retinaguard-api-va5c.onrender.com/health) · [GitHub Repository](https://github.com/SauravVenu/RetinaGuard)**
 
-## Features
+\</p>
 
-- **Grading:** EfficientNet-B0 predicts ICDR grades 0–4 (No DR, Mild, Moderate, Severe, Proliferative).
-- **Explainability:** Grad-CAM overlays, class probabilities, image-quality warnings and uncertainty flags.
-- **Workflow:** doctor approval, patient lookup, screening history, clinician review and PDF reports.
-- **Security:** Argon2id, JWT in HttpOnly cookies, CSRF protection, rate limiting, hospital-level isolation, Row-Level Security and private storage.
+> **Research prototype:** Not clinically validated or approved for medical diagnosis or patient care.
 
-## Screenshots
+---
 
-| Sign in | Dashboard |
+## Project Highlights
+
+- **Deep Learning:** Five-class diabetic retinopathy classification using EfficientNet-B0 and PyTorch.
+- **Explainable AI:** Grad-CAM visualizations, class probabilities, image-quality warnings and uncertainty indicators.
+- **Full-Stack Development:** Next.js, TypeScript and FastAPI integration.
+- **Secure Hospital Workflow:** Doctor authentication, hospital-scoped patient records, screening history and clinician review.
+- **Database Engineering:** Supabase PostgreSQL, SQLAlchemy, Alembic migrations and Row-Level Security.
+- **Production Deployment:** Frontend deployed on Vercel and backend deployed on Render.
+- **Model Evaluation:** Controlled experiments, duplicate-aware dataset splitting, class-wise evaluation and external dataset assessment.
+
+## Application Screenshots
+
+| Sign In | Dashboard |
 |---|---|
 | ![Login](docs/screenshots/1-login.png) | ![Dashboard](docs/screenshots/2-dashboard.png) |
 
-| Upload | Results and Grad-CAM |
+| Image Upload | Prediction and Grad-CAM |
 |---|---|
 | ![Upload](docs/screenshots/3-upload.png) | ![Results](docs/screenshots/4-results.png) |
 
-| Clinician review | PDF report |
+| Clinician Review | PDF Report |
 |---|---|
 | ![Review](docs/screenshots/5-review.png) | ![Report](docs/screenshots/6-report.png) |
 
-## Architecture
+## Key Features
+
+### 1. AI-Based Retinal Image Classification
+
+- EfficientNet-B0-based five-class classification.
+- Predicts ICDR severity grades:
+  - Grade 0 – No DR
+  - Grade 1 – Mild
+  - Grade 2 – Moderate
+  - Grade 3 – Severe
+  - Grade 4 – Proliferative DR
+- Image preprocessing using OpenCV.
+- Class probabilities and prediction confidence information.
+
+### 2. Explainable AI
+
+- Grad-CAM heatmap generation.
+- Original image and heatmap visualization.
+- Visual explanation of model attention.
+- Image-quality warnings and uncertainty indicators.
+
+### 3. Hospital-Style Application Workflow
+
+- Doctor authentication and session management.
+- Patient registration and Hospital ID lookup.
+- Retinal image upload and screening.
+- Hospital-scoped patient screening history.
+- Clinician review and reviewer identity tracking.
+- PDF screening report generation.
+
+### 4. Security and Data Management
+
+- Argon2id password hashing.
+- JWT authentication using HttpOnly cookies.
+- CSRF protection and rate limiting.
+- Hospital-level access isolation.
+- Supabase Row-Level Security.
+- Private image storage.
+
+## System Architecture
 
 ```mermaid
-flowchart LR
-    A[Next.js on Vercel] --> B[FastAPI on Render]
-    B --> C[OpenCV preprocessing]
-    C --> D[EfficientNet-B0 + Grad-CAM]
-    B --> E[(Supabase PostgreSQL)]
-    B --> F[(Private storage)]
+flowchart TD
+    A[Next.js Frontend] --> B[FastAPI Backend]
+    B --> C[Authentication and Authorization]
+    B --> D[OpenCV Preprocessing]
+    D --> E[EfficientNet-B0]
+    E --> F[Five-Class Prediction]
+    E --> G[Grad-CAM Explainability]
+    B --> H[(Supabase PostgreSQL)]
+    B --> I[Private Image Storage]
+    F --> J[Results and PDF Reports]
+    G --> J
 ```
 
-**Stack:** Python, PyTorch, OpenCV, FastAPI, SQLAlchemy, Alembic, Next.js 14, TypeScript, Supabase, Docker, GitHub Actions.
+## Technology Stack
 
-## Data and preprocessing
+| Area               | Technologies                            |
+| ------------------ | --------------------------------------- |
+| Programming        | Python, TypeScript, SQL                 |
+| Machine Learning   | PyTorch, Torchvision, EfficientNet-B0   |
+| Computer Vision    | OpenCV, Grad-CAM                        |
+| Backend            | FastAPI, SQLAlchemy, Alembic            |
+| Frontend           | Next.js 14, React, TypeScript           |
+| Database           | Supabase PostgreSQL                     |
+| Security           | JWT, Argon2id, CSRF, Row-Level Security |
+| Deployment         | Vercel, Render                          |
+| DevOps and Testing | Docker, GitHub Actions, Pytest          |
 
-APTOS 2019 (3,662 images) is split into 2,618 training, 518 validation and 526 internal test images.
+## Dataset and Preprocessing
 
-- Exact and near-duplicates are grouped using SHA-256, pHash, dHash, masked correlation and SSIM.
-- APTOS has no patient IDs, so the split is duplicate-aware, not patient-level.
-- Images are cropped, padded, resized and normalised with CLAHE and Ben Graham processing.
+**Primary dataset:** APTOS 2019 Blindness Detection
 
-## Model development and selection
+- 3,662 retinal fundus images.
+- 2,618 training images.
+- 518 validation images.
+- 526 internal test images.
 
-RetinaGuard uses an EfficientNet-B0 architecture for five-class classification. Three experimental variants (E1, E2 and E3) were compared with Baseline V1.
+### Data Quality and Preprocessing
 
-- **E3 (300 × 300)** is the leading experimental candidate, with the highest APTOS validation Macro-F1 (0.7304), balanced accuracy (75.26%) and QWK (0.8939). Its Macro-F1 lead over E1 is marginal (0.0008).
-- **E1 (224 × 224)** has the highest validation accuracy (85.52%) and better calibration than E3 (E1 ECE: 0.0452).
-- **Baseline V1** remains the current production model because its integration and deployment configuration are already verified.
+- SHA-256 hashing for exact duplicate detection.
+- pHash and dHash for perceptual duplicate identification.
+- Masked correlation and SSIM for near-duplicate analysis.
+- Duplicate-aware dataset splitting to reduce data leakage.
+- Retinal image cropping, padding and resizing.
+- CLAHE and Ben Graham preprocessing techniques.
 
-Experimental performance alone does not establish production readiness. External validation, resource compatibility and deployment reliability are considered before promoting a model.
+## Model Development and Evaluation
 
-## Results
+RetinaGuard uses an EfficientNet-B0 architecture. Baseline V1 was followed by three controlled experimental variants: E1, E2 and E3.
 
-**APTOS validation (518 images)**
+### Model Selection
 
-| Metric | Baseline V1 | E1 | E2 | E3 |
-|---|---:|---:|---:|---:|
-| Macro-F1 | 0.698 | 0.730 | 0.717 | **0.730** |
-| Accuracy | 0.828 | **0.855** | 0.846 | 0.849 |
-| Balanced accuracy | 0.730 | 0.730 | 0.713 | **0.753** |
-| QWK | 0.876 | 0.880 | 0.883 | **0.894** |
+| Model       | Role                           | Input Resolution |
+| ----------- | ------------------------------ | ---------------- |
+| Baseline V1 | Current production model       | 224 × 224        |
+| E1          | Backup experimental candidate  | 224 × 224        |
+| E2          | Ordinal-loss experiment        | 224 × 224        |
+| E3          | Leading experimental candidate | 300 × 300        |
 
-**IDRiD diagnostic evaluation (102 images)**
+Baseline V1 remains deployed because its application integration and deployment configuration are verified. E3 leads several validation metrics, while E1 demonstrates stronger accuracy and calibration. Experimental candidates are evaluated separately before any production promotion.
 
-| Metric | Baseline V1 | E1 | E3 |
-|---|---:|---:|---:|
-| Accuracy | 0.382 | 0.431 | **0.471** |
-| Macro-F1 | 0.357 | 0.374 | **0.445** |
-| QWK | 0.603 | 0.646 | **0.682** |
+### APTOS Validation Results
 
-E3 still needs memory benchmarking for the 512 MiB deployment limit. IDRiD was not used for training or model selection, but earlier IDRiD errors influenced the E1 hypotheses, so it is not a blind test.
+| Metric            | Baseline V1 |         E1 |     E2 |         E3 |
+| ----------------- | ----------: | ---------: | -----: | ---------: |
+| Accuracy          |      82.82% | **85.52%** | 84.56% |     84.94% |
+| Macro-F1          |      0.6984 |     0.7296 | 0.7170 | **0.7304** |
+| Balanced Accuracy |      72.99% |     73.00% | 71.30% | **75.26%** |
+| QWK               |      0.8755 |     0.8801 | 0.8830 | **0.8939** |
+| ECE               |           — | **0.0452** |      — |     0.0720 |
 
-## Run locally
+**Key findings:**
 
-Requires Python 3.10+, Node.js and Git. Commands are for Windows PowerShell.
+- E3 achieved the highest Macro-F1, balanced accuracy and QWK.
+- E1 achieved the highest classification accuracy and better calibration than E3.
+- E3 and E1 have a very small Macro-F1 difference, so the results should not be interpreted as a decisive performance gap.
+
+### External Dataset Evaluation
+
+IDRiD diagnostic evaluation (102 images):
+
+| Metric   | Baseline V1 |    E1 |        E3 |
+| -------- | ----------: | ----: | --------: |
+| Accuracy |       0.382 | 0.431 | **0.471** |
+| Macro-F1 |       0.357 | 0.374 | **0.445** |
+| QWK      |       0.603 | 0.646 | **0.682** |
+
+This evaluation provides an additional view of model behaviour beyond the primary APTOS dataset. Messidor-2 evaluation remains planned.
+
+## Engineering and Deployment
+
+### Frontend
+
+- Next.js application deployed on Vercel.
+- TypeScript-based frontend.
+- Patient information and screening workflow.
+- Prediction visualization and PDF reporting.
+
+### Backend
+
+- FastAPI REST API deployed on Render.
+- Non-blocking inference integration.
+- OpenCV-based image preprocessing.
+- Authentication and hospital-level authorization.
+- Database-backed patient and screening management.
+
+### Database
+
+- Supabase PostgreSQL.
+- SQLAlchemy ORM.
+- Alembic database migrations.
+- Hospital-scoped data access and private storage.
+
+### Testing and Reliability
+
+- Pytest-based backend and ML testing.
+- API integration and regression testing.
+- Frontend TypeScript checks and production builds.
+- GitHub Actions CI workflow.
+
+## API Endpoints
+
+| Method | Endpoint           | Description                  |
+| ------ | ------------------ | ---------------------------- |
+| GET    | `/health`          | API health                   |
+| GET    | `/health/ready`    | Readiness check              |
+| POST   | `/predict`         | Retinal image prediction     |
+| POST   | `/auth/login`      | Doctor authentication        |
+| POST   | `/auth/logout`     | End session                  |
+| GET    | `/auth/me`         | Current doctor               |
+| GET    | `/patients/lookup` | Patient lookup               |
+| GET    | `/screenings/mine` | Doctor's screening history   |
+| GET    | `/screenings`      | Authorized screening records |
+
+## Run Locally
+
+### Prerequisites
+
+- Python 3.10+
+- Node.js
+- Git
+
+### 1. Clone the repository
 
 ```powershell
 git clone https://github.com/SauravVenu/RetinaGuard.git
 cd RetinaGuard
+```
+
+### 2. Set up the Python environment
+
+```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-Configure your environment using `.env.example`, and place the checkpoint at `artifacts/selected_model/final_efficientnet_b0.pt` (not included in Git).
+### 3. Configure environment variables
+
+Use `.env.example` as the configuration reference. Set up the required database and application credentials.
+
+Place the model checkpoint at:
+
+```text
+artifacts/selected_model/final_efficientnet_b0.pt
+```
+
+The checkpoint and datasets are not included in Git.
+
+### 4. Start the backend
 
 ```powershell
-# Backend (http://127.0.0.1:8000)
 .\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
 
-# Frontend, in a second terminal (http://localhost:3000)
+### 5. Start the frontend
+
+In a second terminal:
+
+```powershell
 cd frontend
 npm.cmd install
 npm.cmd run dev
 ```
 
-Run tests from the project root:
+Frontend: `http://localhost:3000`
+
+Backend: `http://127.0.0.1:8000`
+
+### 6. Run tests
+
+From the project root:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/ -v
 ```
 
-## API
+## Project Scope
 
-| Method | Endpoint | Purpose |
-|---|---|---|
-| GET | `/health`, `/health/ready` | Service and database status |
-| POST | `/predict` | Grade a retinal image |
-| POST | `/auth/login`, `/auth/logout` | Doctor session |
-| GET | `/auth/me` | Current doctor |
-| GET | `/patients/lookup` | Find a patient by Hospital ID |
-| GET | `/screenings/mine`, `/screenings` | Screening history |
+RetinaGuard demonstrates an end-to-end application of deep learning, explainable AI, full-stack development, database integration, authentication, deployment and software testing.
 
-## Limitations
-
-- No clinical validation.
-- Performance drops substantially on external data.
-- Severe and proliferative cases remain difficult.
-- Grad-CAM shows coarse model attention, not detected lesions.
-- Messidor-2 validation is pending.
+It is a research prototype rather than a clinically validated medical device. External generalization, resource optimization and further validation remain ongoing areas of development.
 
 ## Documentation
 
-- [Architecture](docs/PROJECT_ARCHITECTURE.md)
-- [Deployment](docs/DEPLOYMENT.md)
-- [Supabase integration](docs/SUPABASE_INTEGRATION.md)
-- [Duplicate calibration](docs/DEDUP_THRESHOLD_CALIBRATION.md)
+- [Project Architecture](docs/PROJECT_ARCHITECTURE.md)
+- [Deployment Guide](docs/DEPLOYMENT.md)
+- [Research and Evaluation Report](docs/RESEARCH_AND_EVALUATION_REPORT.md)
+- [Supabase Integration](docs/SUPABASE_INTEGRATION.md)
+- [Phase 11 Final Report](docs/PHASE11_FINAL_REPORT.md)
 
 ## Author
 
-[Saurav Venu](https://github.com/SauravVenu)
+**Saurav Venu**
+
+[GitHub](https://github.com/SauravVenu)
