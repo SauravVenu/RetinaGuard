@@ -263,3 +263,16 @@ def test_results_view_removes_new_screening_and_enforces_report_guard() -> None:
     upload_pos = report_src.index("await uploadScreeningReportPdf(")
     download_pos = report_src.index("triggerClinicalPdfDownload(pdfResult)")
     assert build_pos < upload_pos < download_pos
+
+    # Reviewer identity: actual reviewing doctor name + Doctor ID (never generic "Reviewed by Clinician").
+    pdf_src = (REPO_ROOT / "frontend" / "src" / "services" / "pdfReport.ts").read_text(
+        encoding="utf-8"
+    )
+    assert "Reviewed by Clinician" not in pdf_src
+    assert "Reviewed by Clinician" not in report_src
+    assert "formatReviewerDoctorId" in pdf_src
+    assert "formatReviewerDoctorId" in report_src
+    assert "Doctor ID: ${rawId}" in pdf_src
+    assert "Draft — Not Reviewed" in pdf_src
+    assert "Draft — Not Reviewed" in report_src
+    assert "clinicianReviewed && !hasPersistedReviewer" in report_src

@@ -16,6 +16,7 @@ import {
 } from "@/services/clinicalInterpretation";
 import {
   buildClinicalPdfReport,
+  formatReviewerDoctorId,
   formatReviewerLabel,
   triggerClinicalPdfDownload,
 } from "@/services/pdfReport";
@@ -78,8 +79,18 @@ export function ReportView() {
     isUncertain: Boolean(result.uncertainty?.is_uncertain),
   });
 
+  const reviewerLabel = formatReviewerLabel(currentScreening);
+  const reviewerIdLabel = formatReviewerDoctorId(currentScreening);
+  const hasPersistedReviewer = Boolean(reviewerLabel && reviewerIdLabel);
+
   const handleGeneratePdf = async () => {
     if (generatingLockRef.current) return;
+    if (clinicianReviewed && !hasPersistedReviewer) {
+      setPdfError(
+        "Cannot generate reviewed PDF: reviewing doctor name and Doctor ID have not finished saving to the server."
+      );
+      return;
+    }
     const patientCheck = validatePatientDetails(currentScreening.patient);
     const hasPersistedPatient = hasValidPersistedPatient(currentScreening.patient);
     const hasUploadedImage = Boolean(
@@ -220,9 +231,20 @@ export function ReportView() {
             <div className="rg-sheet-ref">
               <div className="rg-mono">{referenceId}</div>
               <div>{formatDateLong(timestampIso)}</div>
-              <span className="rg-sheet-badge">
-                {clinicianReviewed ? formatReviewerLabel(currentScreening) : "Draft"}
-              </span>
+              {clinicianReviewed ? (
+                <>
+                  <span className="rg-sheet-badge">
+                    {reviewerLabel || "Saving reviewer details..."}
+                  </span>
+                  {reviewerIdLabel && (
+                    <div className="rg-sheet-reviewer-id" style={{ fontSize: "0.78rem", marginTop: 2 }}>
+                      {reviewerIdLabel}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <span className="rg-sheet-badge">Draft — Not Reviewed</span>
+              )}
             </div>
           </header>
 
