@@ -15,6 +15,20 @@ The backend runs on a free tier, so the first request after an idle period may b
 - **Workflow:** doctor approval, patient lookup, screening history, clinician review and PDF reports.
 - **Security:** Argon2id, JWT in HttpOnly cookies, CSRF protection, rate limiting, hospital-level isolation, Row-Level Security and private storage.
 
+## Screenshots
+
+| Sign in | Dashboard |
+|---|---|
+| ![Login](docs/screenshots/1-login.png) | ![Dashboard](docs/screenshots/2-dashboard.png) |
+
+| Upload | Results and Grad-CAM |
+|---|---|
+| ![Upload](docs/screenshots/3-upload.png) | ![Results](docs/screenshots/4-results.png) |
+
+| Clinician review | PDF report |
+|---|---|
+| ![Review](docs/screenshots/5-review.png) | ![Report](docs/screenshots/6-report.png) |
+
 ## Architecture
 
 ```mermaid
