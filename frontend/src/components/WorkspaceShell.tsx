@@ -3,7 +3,6 @@
 import React, { useState } from "react";
 import {
   ArrowLeft,
-  ArrowRight,
   FileText,
   History,
   LayoutDashboard,
@@ -96,15 +95,6 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
       }
     : isApprovalsPage
     ? { label: "Back to Dashboard", disabled: false, onClick: () => goDashboardTab("overview") }
-    : null;
-
-  const headerForwardAction = isUploadPage
-    ? {
-        label: "Forward to Reports",
-        disabled: false,
-        onClick: () =>
-          currentScreening ? goSection("report") : goDashboardTab("reports"),
-      }
     : null;
 
   return (
@@ -229,34 +219,19 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
             <h1 className="rg-topbar-title">{pageTitle}</h1>
           </div>
 
-          {(headerBackAction || headerForwardAction) && (
+          {headerBackAction && (
             <div className="rg-topbar-nav" role="navigation" aria-label="Page navigation">
-              {headerBackAction && (
-                <button
-                  type="button"
-                  className="rg-topbar-arrow-btn"
-                  aria-label={headerBackAction.label}
-                  title={headerBackAction.label}
-                  disabled={headerBackAction.disabled}
-                  onClick={headerBackAction.onClick}
-                >
-                  <ArrowLeft size={16} aria-hidden="true" />
-                  <span>{headerBackAction.label}</span>
-                </button>
-              )}
-              {headerForwardAction && (
-                <button
-                  type="button"
-                  className="rg-topbar-arrow-btn"
-                  aria-label={headerForwardAction.label}
-                  title={headerForwardAction.label}
-                  disabled={headerForwardAction.disabled}
-                  onClick={headerForwardAction.onClick}
-                >
-                  <span>{headerForwardAction.label}</span>
-                  <ArrowRight size={16} aria-hidden="true" />
-                </button>
-              )}
+              <button
+                type="button"
+                className="rg-topbar-arrow-btn"
+                aria-label={headerBackAction.label}
+                title={headerBackAction.label}
+                disabled={headerBackAction.disabled}
+                onClick={headerBackAction.onClick}
+              >
+                <ArrowLeft size={16} aria-hidden="true" />
+                <span>{headerBackAction.label}</span>
+              </button>
             </div>
           )}
         </header>

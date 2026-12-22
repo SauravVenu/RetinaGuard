@@ -143,10 +143,11 @@ def test_frontend_navigation_and_login_status_contracts() -> None:
     assert "New Screening" not in shell_src
     # Upload page heading renamed to "Upload the Photo".
     assert '"Upload the Photo"' in shell_src
-    # Exact header arrow labels & destinations.
+    # Exact header arrow labels & destinations (no Forward to Reports on Upload page).
     assert "Back to Dashboard" in shell_src
     assert "Back to Upload the Photo" in shell_src
-    assert "Forward to Reports" in shell_src
+    assert "Forward to Reports" not in shell_src
+    assert "headerForwardAction" not in shell_src
     assert "rg-topbar-nav" in shell_src
 
     # UploadView guards direct access via hasValidPersistedPatient (patientRecordId + 5 mandatory fields).
