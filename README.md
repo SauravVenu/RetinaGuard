@@ -15,16 +15,6 @@ The backend runs on a free tier, so the first request after an idle period may b
 - **Workflow:** doctor approval, patient lookup, screening history, clinician review and PDF reports.
 - **Security:** Argon2id, JWT in HttpOnly cookies, CSRF protection, rate limiting, hospital-level isolation, Row-Level Security and private storage.
 
-## Screenshots
-
-| Sign in | Dashboard |
-|---|---|
-| ![Login](docs/screenshots/1-login.png) | ![Dashboard](docs/screenshots/2-dashboard.png) |
-| **Upload** | **Results and Grad-CAM** |
-| ![Upload](docs/screenshots/3-upload.png) | ![Results](docs/screenshots/4-results.png) |
-| **Clinician review** | **PDF report** |
-| ![Review](docs/screenshots/5-review.png) | ![Report](docs/screenshots/6-report.png) |
-
 ## Architecture
 
 ```mermaid
@@ -46,6 +36,16 @@ APTOS 2019 (3,662 images) is split into 2,618 training, 518 validation and 526 i
 - APTOS has no patient IDs, so the split is duplicate-aware, not patient-level.
 - Images are cropped, padded, resized and normalised with CLAHE and Ben Graham processing.
 
+## Model development and selection
+
+RetinaGuard uses an EfficientNet-B0 architecture for five-class classification. Three experimental variants (E1, E2 and E3) were compared with Baseline V1.
+
+- **E3 (300 × 300)** is the leading experimental candidate, with the highest APTOS validation Macro-F1 (0.7304), balanced accuracy (75.26%) and QWK (0.8939). Its Macro-F1 lead over E1 is marginal (0.0008).
+- **E1 (224 × 224)** has the highest validation accuracy (85.52%) and better calibration than E3 (E1 ECE: 0.0452).
+- **Baseline V1** remains the current production model because its integration and deployment configuration are already verified.
+
+Experimental performance alone does not establish production readiness. External validation, resource compatibility and deployment reliability are considered before promoting a model.
+
 ## Results
 
 **APTOS validation (518 images)**
@@ -65,7 +65,7 @@ APTOS 2019 (3,662 images) is split into 2,618 training, 518 validation and 526 i
 | Macro-F1 | 0.357 | 0.374 | **0.445** |
 | QWK | 0.603 | 0.646 | **0.682** |
 
-**The deployed model is Baseline V1.** E3 (300 × 300 input) is experimental and still needs memory benchmarking for the 512 MiB deployment limit. IDRiD was not used for training or model selection, but earlier IDRiD errors influenced the E1 hypotheses, so it is not a blind test.
+E3 still needs memory benchmarking for the 512 MiB deployment limit. IDRiD was not used for training or model selection, but earlier IDRiD errors influenced the E1 hypotheses, so it is not a blind test.
 
 ## Run locally
 
@@ -111,7 +111,10 @@ Run tests from the project root:
 ## Limitations
 
 - No clinical validation.
+- Performance drops substantially on external data.
 - Severe and proliferative cases remain difficult.
+- Grad-CAM shows coarse model attention, not detected lesions.
+- Messidor-2 validation is pending.
 
 ## Documentation
 
