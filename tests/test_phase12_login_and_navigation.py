@@ -185,16 +185,24 @@ def test_frontend_navigation_and_login_status_contracts() -> None:
     assert "validatePatientDetails" in report_src
     assert "screeningRecordId" in report_src
 
-    # Patient validation utility enforces all 5 mandatory fields.
+    # Patient validation utility enforces all 5 mandatory fields and exact 3 eye values.
     val_src = (REPO_ROOT / "frontend" / "src" / "utils" / "patientValidation.ts").read_text(
         encoding="utf-8"
     )
+    ctx_src = (REPO_ROOT / "frontend" / "src" / "context" / "RetinaGuardContext.tsx").read_text(
+        encoding="utf-8"
+    )
+    assert 'eye: "",' in ctx_src
+    assert '<option value="">Select Eye</option>' in dashboard_src
     for token in (
         "Patient Name is required.",
         "Patient Hospital ID is required.",
         "Age must be an integer between 1 and 120.",
         "Sex must be explicitly selected.",
         "Eye must be explicitly selected.",
+        '"Right Eye (OD)"',
+        '"Left Eye (OS)"',
+        '"Both / Unspecified"',
     ):
         assert token in val_src
 
@@ -257,7 +265,8 @@ def test_authenticated_predict_requires_valid_complete_same_hospital_patient(tmp
 
         # 2. Cross-hospital patient_id -> 404
         r_cross = client.post(
-            f"/predict?patient_id={other_id}",
+            "/predict",
+            params={"patient_id": other_id, "eye": "Right Eye (OD)"},
             files={"file": ("fundus.png", png_bytes, "image/png")},
             headers=headers,
         )
@@ -265,17 +274,44 @@ def test_authenticated_predict_requires_valid_complete_same_hospital_patient(tmp
 
         # 3. Incomplete patient record (missing age/sex) -> 422
         r_inc = client.post(
-            f"/predict?patient_id={incomplete_id}",
+            "/predict",
+            params={"patient_id": incomplete_id, "eye": "Right Eye (OD)"},
             files={"file": ("fundus.png", png_bytes, "image/png")},
             headers=headers,
         )
         assert r_inc.status_code == 422
 
-        # 4. Valid complete same-hospital patient -> 200
-        r_ok = client.post(
+        # 4. Missing eye -> 422 before inference
+        r_no_eye = client.post(
             f"/predict?patient_id={valid_id}&include_gradcam=false",
             files={"file": ("fundus.png", png_bytes, "image/png")},
             headers=headers,
         )
-        assert r_ok.status_code == 200
-        assert r_ok.json()["screening_record_id"] is not None
+        assert r_no_eye.status_code == 422
+
+        # 5. Blank eye -> 422 before inference
+        r_blank_eye = client.post(
+            f"/predict?patient_id={valid_id}&eye=%20%20&include_gradcam=false",
+            files={"file": ("fundus.png", png_bytes, "image/png")},
+            headers=headers,
+        )
+        assert r_blank_eye.status_code == 422
+
+        # 6. Invalid eye -> 422 before inference
+        r_bad_eye = client.post(
+            f"/predict?patient_id={valid_id}&eye=InvalidEye&include_gradcam=false",
+            files={"file": ("fundus.png", png_bytes, "image/png")},
+            headers=headers,
+        )
+        assert r_bad_eye.status_code == 422
+
+        # 7. All three valid eye values -> 200
+        for valid_eye in ("Right Eye (OD)", "Left Eye (OS)", "Both / Unspecified"):
+            r_ok = client.post(
+                "/predict",
+                params={"patient_id": valid_id, "eye": valid_eye, "include_gradcam": "false"},
+                files={"file": ("fundus.png", png_bytes, "image/png")},
+                headers=headers,
+            )
+            assert r_ok.status_code == 200
+            assert r_ok.json()["screening_record_id"] is not None

@@ -110,7 +110,7 @@ const EMPTY_PATIENT: PatientDetails = {
   patientId: "",
   age: "",
   sex: "",
-  eye: "Right Eye (OD)",
+  eye: "",
 };
 
 const NOTE_SAVE_DEBOUNCE_MS = 600;

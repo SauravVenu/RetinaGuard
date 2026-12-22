@@ -656,6 +656,7 @@ export function DashboardView() {
                       })
                     }
                   >
+                    <option value="">Select Eye</option>
                     <option value="Right Eye (OD)">Right Eye (OD)</option>
                     <option value="Left Eye (OS)">Left Eye (OS)</option>
                     <option value="Both / Unspecified">Both / Unspecified</option>

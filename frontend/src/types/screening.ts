@@ -77,7 +77,7 @@ export interface PatientDetails {
   patientId: string;
   age: string;
   sex: string;
-  eye: "Right Eye (OD)" | "Left Eye (OS)" | "Both / Unspecified";
+  eye: "" | "Right Eye (OD)" | "Left Eye (OS)" | "Both / Unspecified";
 }
 
 export interface BackendPatient {

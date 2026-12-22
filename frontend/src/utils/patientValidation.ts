@@ -23,12 +23,7 @@ export interface PatientValidationResult {
 const VALID_EYE_VALUES = new Set([
   "Right Eye (OD)",
   "Left Eye (OS)",
-  "Both Eyes (OU)",
-  "Right",
-  "Left",
-  "Both",
-  "Both/Unspecified",
-  "Unspecified",
+  "Both / Unspecified",
 ]);
 
 export function validatePatientDetails(

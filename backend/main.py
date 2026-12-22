@@ -367,7 +367,7 @@ def create_app(
         include_gradcam: bool = Query(default=True),
         target_class: Optional[int] = Query(default=None, ge=0, le=4),
         patient_id: Optional[str] = Query(default=None, max_length=36),
-        eye: str = Query(default="Right Eye (OD)", max_length=32),
+        eye: Optional[str] = Query(default=None, max_length=32),
         db=Depends(get_db),
     ) -> PredictionResponse:
         authenticated_doctor: Optional[Doctor] = None
@@ -382,8 +382,18 @@ def create_app(
                 detail="A valid saved patient_id is required to perform a screening.",
             )
 
+        if strict_patient_required:
+            if eye is None or not eye.strip():
+                raise HTTPException(
+                    status_code=422,
+                    detail="Eye must be explicitly selected (Right Eye (OD), Left Eye (OS), or Both / Unspecified).",
+                )
+            validated_eye = validate_eye_value(eye)
+        else:
+            effective_eye = eye if (eye is not None and eye.strip()) else "Right Eye (OD)"
+            validated_eye = validate_eye_value(effective_eye) if patient_id is not None else effective_eye
+
         linked_patient: Optional[Patient] = None
-        validated_eye = validate_eye_value(eye) if patient_id is not None else eye
         if patient_id is not None:
             assert authenticated_doctor is not None
             cleaned_patient_id = patient_id.strip()
