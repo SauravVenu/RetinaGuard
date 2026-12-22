@@ -361,13 +361,6 @@ export function DashboardView() {
                 Clear Patient
               </button>
             )}
-            <button
-              type="button"
-              className="rg-btn rg-btn-primary"
-              onClick={() => setActiveSection("upload")}
-            >
-              New Screening
-            </button>
           </div>
         </div>
 

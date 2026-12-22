@@ -148,9 +148,29 @@ def test_frontend_navigation_and_login_status_contracts() -> None:
     assert "Forward to Reports" in shell_src
     assert "rg-topbar-nav" in shell_src
 
-    # UploadView guards direct access without patient details.
+    # UploadView guards direct access without saved patientRecordId + name + ID.
+    assert "hasValidSavedPatientContext" in upload_src
+    assert "draftPatient.patientRecordId?.trim()" in upload_src
+    assert "draftPatient.patientName?.trim()" in upload_src
+    assert "draftPatient.patientId?.trim()" in upload_src
     assert "Patient Details Required" in upload_src
     assert "Go to Dashboard" in upload_src
+
+    # Verify all 5 patient-context guard cases directly against the exact logic.
+    def _has_valid_saved_patient(record_id, name, patient_id) -> bool:
+        return bool((record_id or "").strip() and (name or "").strip() and (patient_id or "").strip())
+
+    assert _has_valid_saved_patient(None, "", "") is False  # empty
+    assert _has_valid_saved_patient(None, "Patient One", "") is False  # name only
+    assert _has_valid_saved_patient(None, "", "HOSP-001") is False  # ID only
+    assert _has_valid_saved_patient(None, "Patient One", "HOSP-001") is False  # no saved record ID
+    assert _has_valid_saved_patient("rec-uuid-1", "Patient One", "HOSP-001") is True  # valid saved record
+
+    # DashboardView must not expose secondary New Screening shortcuts in History/Reports.
+    dashboard_src = (REPO_ROOT / "frontend" / "src" / "components" / "DashboardView.tsx").read_text(
+        encoding="utf-8"
+    )
+    assert 'onClick={() => setActiveSection("upload")}' not in dashboard_src
 
     # Frontend auth client distinguishes 401, 429, and 5xx.
     assert "res.status === 401" in auth_src

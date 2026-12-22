@@ -18,6 +18,18 @@ import {
   validateFundusFile,
 } from "@/services/api";
 
+export function hasValidSavedPatientContext(draftPatient: {
+  patientRecordId?: string | null;
+  patientName?: string | null;
+  patientId?: string | null;
+}): boolean {
+  return Boolean(
+    draftPatient.patientRecordId?.trim() &&
+      draftPatient.patientName?.trim() &&
+      draftPatient.patientId?.trim()
+  );
+}
+
 export function UploadView() {
   const {
     setActiveSection,
@@ -75,7 +87,7 @@ export function UploadView() {
   };
 
   const handleAnalyze = async () => {
-    if (!selectedFile || !previewDataUrl) return;
+    if (!hasValidSavedPatientContext(draftPatient) || !selectedFile || !previewDataUrl) return;
     setIsSubmitting(true);
     setErrorMsg(null);
 
@@ -103,11 +115,7 @@ export function UploadView() {
     }
   };
 
-  const hasPatient = Boolean(
-    draftPatient.patientName.trim() ||
-      draftPatient.patientId.trim() ||
-      draftPatient.patientRecordId
-  );
+  const hasPatient = hasValidSavedPatientContext(draftPatient);
 
   if (!hasPatient) {
     return (
