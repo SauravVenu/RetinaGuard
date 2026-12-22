@@ -16,6 +16,7 @@ import {
 } from "@/services/clinicalInterpretation";
 import {
   buildClinicalPdfReport,
+  formatReviewerDoctorId,
   formatReviewerLabel,
   triggerClinicalPdfDownload,
 } from "@/services/pdfReport";
@@ -39,6 +40,7 @@ export function ReportView() {
     setActiveSection,
     updateCurrentDoctorNote,
     setCurrentClinicianReviewed,
+    isSavingScreeningUpdate,
     screeningSaveError,
   } = useRetinaGuard();
 
@@ -78,8 +80,25 @@ export function ReportView() {
     isUncertain: Boolean(result.uncertainty?.is_uncertain),
   });
 
+  const reviewerLabel = formatReviewerLabel(currentScreening);
+  const reviewerIdLabel = formatReviewerDoctorId(currentScreening);
+  const isSavingReviewerDetails = Boolean(clinicianReviewed && isSavingScreeningUpdate);
+  const hasPersistedReviewer = Boolean(
+    !isSavingScreeningUpdate && reviewerLabel && reviewerIdLabel
+  );
+
   const handleGeneratePdf = async () => {
     if (generatingLockRef.current) return;
+    if (isSavingReviewerDetails) {
+      setPdfError("Saving reviewer details. Please wait before generating the PDF.");
+      return;
+    }
+    if (clinicianReviewed && !hasPersistedReviewer) {
+      setPdfError(
+        "Cannot generate reviewed PDF: reviewing doctor name and Doctor ID have not finished saving to the server."
+      );
+      return;
+    }
     const patientCheck = validatePatientDetails(currentScreening.patient);
     const hasPersistedPatient = hasValidPersistedPatient(currentScreening.patient);
     const hasUploadedImage = Boolean(
@@ -139,8 +158,8 @@ export function ReportView() {
           <button
             type="button"
             className="rg-btn rg-btn-primary"
-            disabled={isGenerating}
-            aria-busy={isGenerating}
+            disabled={isGenerating || isSavingReviewerDetails}
+            aria-busy={isGenerating || isSavingReviewerDetails}
             onClick={() => void handleGeneratePdf()}
           >
             {isGenerating ? (
@@ -157,6 +176,13 @@ export function ReportView() {
           </button>
         </div>
       </div>
+
+      {isSavingReviewerDetails && (
+        <div className="rg-inline-alert is-info" role="status">
+          <Loader2 size={16} className="rg-spin" aria-hidden="true" />
+          <span>Saving reviewer details. Please wait before generating the PDF.</span>
+        </div>
+      )}
 
       {pdfError && (
         <div className="rg-inline-alert is-error" role="alert">
@@ -220,9 +246,20 @@ export function ReportView() {
             <div className="rg-sheet-ref">
               <div className="rg-mono">{referenceId}</div>
               <div>{formatDateLong(timestampIso)}</div>
-              <span className="rg-sheet-badge">
-                {clinicianReviewed ? formatReviewerLabel(currentScreening) : "Draft"}
-              </span>
+              {clinicianReviewed ? (
+                <>
+                  <span className="rg-sheet-badge">
+                    {reviewerLabel || "Saving reviewer details..."}
+                  </span>
+                  {reviewerIdLabel && (
+                    <div className="rg-sheet-reviewer-id" style={{ fontSize: "0.78rem", marginTop: 2 }}>
+                      {reviewerIdLabel}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <span className="rg-sheet-badge">Draft — Not Reviewed</span>
+              )}
             </div>
           </header>
 

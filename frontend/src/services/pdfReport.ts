@@ -132,16 +132,22 @@ export async function buildClinicalPdfReport(
   doc.text(`Ref: ${record.referenceId}`, pageWidth - margin, 12, { align: "right" });
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8.5);
-  doc.text(formatReadableDate(record.timestampIso), pageWidth - margin, 18, { align: "right" });
-  const reviewerLabel = formatReviewerLabel(record);
-  doc.text(
-    record.clinicianReviewed ? reviewerLabel : "Status: Draft (Unreviewed)",
-    pageWidth - margin,
-    23.5,
-    { align: "right" }
-  );
+  doc.text(formatReadableDate(record.timestampIso), pageWidth - margin, 15, { align: "right" });
+  if (record.clinicianReviewed) {
+    const reviewerLabel = formatReviewerLabel(record);
+    const reviewerIdLabel = formatReviewerDoctorId(record);
+    if (!reviewerLabel || !reviewerIdLabel) {
+      throw new Error(
+        "Cannot generate a reviewed PDF until the reviewing doctor's name and Doctor ID are persisted."
+      );
+    }
+    doc.text(reviewerLabel, pageWidth - margin, 20.5, { align: "right" });
+    doc.text(reviewerIdLabel, pageWidth - margin, 25.5, { align: "right" });
+  } else {
+    doc.text("Draft — Not Reviewed", pageWidth - margin, 21.5, { align: "right" });
+  }
 
-  let y = 34;
+  let y = 35;
 
   // Patient & clinician metadata row
   doc.setDrawColor(226, 232, 240);
@@ -405,15 +411,25 @@ export async function buildClinicalPdfReport(
 
 export function formatReviewerLabel(
   record: Pick<ScreeningRecord, "reviewedByDoctorName">
-): string {
+): string | null {
   const rawName = (record.reviewedByDoctorName || "").trim();
   if (!rawName) {
-    return "Reviewed by Clinician";
+    return null;
   }
   const normalized = /^dr\.?\s+/i.test(rawName)
     ? rawName.replace(/^dr\.?\s+/i, "Dr. ")
     : `Dr. ${rawName}`;
   return `Reviewed by ${normalized}`;
+}
+
+export function formatReviewerDoctorId(
+  record: Pick<ScreeningRecord, "reviewedByDoctorId">
+): string | null {
+  const rawId = (record.reviewedByDoctorId || "").trim();
+  if (!rawId) {
+    return null;
+  }
+  return `Doctor ID: ${rawId}`;
 }
 
 export function triggerClinicalPdfDownload(result: GeneratedPdfResult): void {
