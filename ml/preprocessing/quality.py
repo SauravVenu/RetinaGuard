@@ -138,7 +138,8 @@ def assess_image_quality(
     region_mask = mask if mask_pixels >= 64 else np.ones_like(mask, dtype=bool)
     region_pixels = gray[region_mask]
 
-    laplacian = cv2.Laplacian(gray, cv2.CV_64F)
+    # float32 preserves the warning metric while using half the scratch memory of CV_64F.
+    laplacian = cv2.Laplacian(gray, cv2.CV_32F)
     laplacian_variance = float(np.var(laplacian[region_mask]))
 
     mean_brightness = float(np.mean(region_pixels))

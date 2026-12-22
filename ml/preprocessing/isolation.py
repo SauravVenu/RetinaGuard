@@ -267,17 +267,29 @@ def compute_train_class_weights(
     records: list[dict[str, Any]],
     num_classes: int = 5,
     strict_train_only: bool = True,
+    mode: str = "inverse",
 ) -> dict[int, float]:
-    """Compute balanced inverse-frequency class weights from training rows ONLY.
+    """Compute class weights from training rows ONLY.
 
-    Formula:
-        ``raw_weight[c] = N_train / (num_classes * count[c])``,
-        normalized so the mean weight across all classes equals ``1.0``.
+    Modes:
+        - ``"inverse"`` (Baseline V1):
+          ``raw_weight[c] = N_train / (num_classes * count[c])``
+        - ``"inverse_sqrt"`` (Experiment E1 tempered weighting):
+          ``raw_weight[c] = sqrt(N_train / (num_classes * count[c]))``
+
+    In both modes, weights are normalized so the mean weight across all
+    ``num_classes`` equals ``1.0``.
 
     Raises:
-        ValueError: If ``records`` is empty, contains any non-train row when
-            ``strict_train_only=True``, or is missing any of the ``num_classes``.
+        ValueError: If ``records`` is empty, ``mode`` is unsupported, contains
+            any non-train row when ``strict_train_only=True``, or is missing
+            any of the ``num_classes``.
     """
+    if mode not in {"inverse", "inverse_sqrt"}:
+        raise ValueError(
+            f"Unsupported class weight mode '{mode}'. Expected 'inverse' or 'inverse_sqrt'."
+        )
+
     if not records:
         raise ValueError("Cannot compute class weights from an empty training split.")
 
@@ -298,7 +310,10 @@ def compute_train_class_weights(
         )
 
     total = len(train_records)
-    raw_weights = {c: total / (num_classes * counts[c]) for c in range(num_classes)}
+    if mode == "inverse_sqrt":
+        raw_weights = {c: float(np.sqrt(total / (num_classes * counts[c]))) for c in range(num_classes)}
+    else:
+        raw_weights = {c: total / (num_classes * counts[c]) for c in range(num_classes)}
     mean_weight = sum(raw_weights.values()) / num_classes
     return {c: round(raw_weights[c] / mean_weight, 6) for c in range(num_classes)}
 

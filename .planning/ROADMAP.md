@@ -92,3 +92,16 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 | 2. Colab EfficientNet Training & Honest Internal/External Evaluation | 0/2 | Not started | - |
 | 3. Grad-CAM Explainability, Uncertainty Flagging & FastAPI Service | 0/2 | Not started | - |
 | 4. Next.js Single-Image Screening UI & Localhost Demo | 0/1 | Not started | - |
+
+---
+
+## Post-MVP Extended Delivery (Phases 5–11)
+
+> Historical note: The original 4-phase MVP roadmap above is preserved for archival traceability. Subsequent production engineering and ML research milestones progressed through Phases 5–11.
+
+- [x] **Phases 5–10:** Grad-CAM explainability, FastAPI + Next.js full-stack integration, multi-hospital Doctor ID authentication, Supabase PostgreSQL + forced RLS + private storage, Render Docker & Vercel production deployment, and Render 512 MiB memory stability hotfix.
+- [x] **Phase 11: Controlled ML Improvement, Diagnostic External Validation & Candidate Freeze (Completed 2026-12-22)**
+  - Completed controlled APTOS `train`/`val` experiments **E1** (`224×224`, Macro-F1 `0.7296`), **E2** (`224×224` + ordinal hybrid loss, Macro-F1 `0.7169`), and **E3** (`300×300`, Macro-F1 `0.7304`) alongside frozen **Baseline V1** (`0.6984`).
+  - Completed frozen diagnostic external validation on the audited clean IDRiD Testing Set (`n = 102`): Baseline V1 (`Macro-F1 = 0.3566`, `QWK = 0.6027`), E1 (`0.3743`, `0.6459`), E3 (`0.4454`, `0.6821`).
+  - **Frozen Candidate Decision:** Primary experimental candidate **E3 (`300×300`)**, backup **E1 (`224×224`)**, E2 not selected, Baseline V1 preserved as permanent historical reference. No production promotion performed; independent Messidor-2 validation remains pending official access/licensing.
+  - Full report: `docs/PHASE11_FINAL_REPORT.md`.

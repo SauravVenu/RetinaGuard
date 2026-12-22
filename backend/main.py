@@ -9,6 +9,8 @@ returns a clean JSON payload with an educational research disclaimer.
 
 from __future__ import annotations
 
+import asyncio
+
 import base64
 import logging
 import os
@@ -254,6 +256,10 @@ def create_app(
             ),
             allow_untrained_fallback=fallback_flag,
         )
+        # Keep the single-process CPU service to one in-flight screening request.
+        # The permit is acquired before UploadFile.read() to avoid concurrent copies
+        # of large image payloads and is held through artifact persistence.
+        app.state.inference_semaphore = asyncio.Semaphore(1)
         try:
             yield
         finally:
@@ -387,99 +393,112 @@ def create_app(
                 ),
             )
 
-        payload = await file.read()
-        if not payload:
-            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-        if len(payload) > MAX_UPLOAD_BYTES:
-            raise HTTPException(
-                status_code=413,
-                detail=f"Uploaded file exceeds maximum allowed size ({MAX_UPLOAD_BYTES // (1024 * 1024)} MB).",
-            )
-
-        predictor: RetinaGuardPredictor = app.state.predictor
+        inference_semaphore: asyncio.Semaphore = request.app.state.inference_semaphore
         try:
-            result = await run_in_threadpool(
-                predictor.predict_bytes,
-                payload,
-                include_gradcam=include_gradcam,
-                target_class=target_class,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except Exception as exc:
+            await asyncio.wait_for(inference_semaphore.acquire(), timeout=30.0)
+        except asyncio.TimeoutError as exc:
             raise HTTPException(
-                status_code=500, detail="Inference failed unexpectedly."
+                status_code=503,
+                detail="The screening service is busy. Please retry shortly.",
+                headers={"Retry-After": "5"},
             ) from exc
 
-        if linked_patient is not None and authenticated_doctor is not None:
-            storage: PrivateStorageBackend = app.state.storage
-            screening_id = str(uuid.uuid4())
-            uploaded_paths: list[str] = []
-            original_ref: Optional[str] = None
-            gradcam_ref: Optional[str] = None
+        try:
+            payload = await file.read()
+            if not payload:
+                raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+            if len(payload) > MAX_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Uploaded file exceeds maximum allowed size ({MAX_UPLOAD_BYTES // (1024 * 1024)} MB).",
+                )
 
+            predictor: RetinaGuardPredictor = app.state.predictor
             try:
-                orig_ext = extension_for_content_type(file.content_type)
-                original_ref = build_screening_object_path(
-                    hospital_id=authenticated_doctor.hospital_id,
-                    patient_id=linked_patient.id,
-                    screening_id=screening_id,
-                    artifact_kind="original",
-                    extension=orig_ext,
-                )
-                storage.upload_bytes(
-                    original_ref,
+                result = await run_in_threadpool(
+                    predictor.predict_bytes,
                     payload,
-                    (file.content_type or "image/png"),
+                    include_gradcam=include_gradcam,
+                    target_class=target_class,
                 )
-                uploaded_paths.append(original_ref)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=500, detail="Inference failed unexpectedly."
+                ) from exc
 
-                explainability = result.get("explainability") or {}
-                gradcam_uri = explainability.get("gradcam_overlay_data_uri")
-                if isinstance(gradcam_uri, str) and "," in gradcam_uri:
-                    gradcam_bytes = base64.b64decode(gradcam_uri.split(",", 1)[1])
-                    gradcam_ref = build_screening_object_path(
+            if linked_patient is not None and authenticated_doctor is not None:
+                storage: PrivateStorageBackend = app.state.storage
+                screening_id = str(uuid.uuid4())
+                uploaded_paths: list[str] = []
+                original_ref: Optional[str] = None
+                gradcam_ref: Optional[str] = None
+
+                try:
+                    orig_ext = extension_for_content_type(file.content_type)
+                    original_ref = build_screening_object_path(
                         hospital_id=authenticated_doctor.hospital_id,
                         patient_id=linked_patient.id,
                         screening_id=screening_id,
-                        artifact_kind="gradcam",
-                        extension="png",
+                        artifact_kind="original",
+                        extension=orig_ext,
                     )
-                    storage.upload_bytes(gradcam_ref, gradcam_bytes, "image/png")
-                    uploaded_paths.append(gradcam_ref)
-            except Exception as exc:
-                storage.cleanup_uploaded_objects(uploaded_paths)
-                raise HTTPException(
-                    status_code=500,
-                    detail="Failed to store screening artifacts.",
-                ) from exc
+                    storage.upload_bytes(
+                        original_ref,
+                        payload,
+                        (file.content_type or "image/png"),
+                    )
+                    uploaded_paths.append(original_ref)
 
-            try:
-                saved_record = create_screening_from_prediction(
-                    db,
-                    doctor=authenticated_doctor,
-                    patient=linked_patient,
-                    prediction_result=result,
-                    eye=validated_eye,
-                    original_filename=file.filename,
-                    screening_id=screening_id,
-                    original_image_storage_ref=original_ref,
-                    gradcam_storage_ref=gradcam_ref,
-                )
-            except Exception as exc:
-                db.rollback()
-                storage.cleanup_uploaded_objects(uploaded_paths)
-                raise HTTPException(
-                    status_code=500,
-                    detail="Failed to persist screening record.",
-                ) from exc
-            result = {
-                **result,
-                "screening_record_id": saved_record.id,
-                "screening_reference_id": saved_record.reference_id,
-            }
+                    explainability = result.get("explainability") or {}
+                    gradcam_uri = explainability.get("gradcam_overlay_data_uri")
+                    if isinstance(gradcam_uri, str) and "," in gradcam_uri:
+                        gradcam_bytes = base64.b64decode(gradcam_uri.split(",", 1)[1])
+                        gradcam_ref = build_screening_object_path(
+                            hospital_id=authenticated_doctor.hospital_id,
+                            patient_id=linked_patient.id,
+                            screening_id=screening_id,
+                            artifact_kind="gradcam",
+                            extension="png",
+                        )
+                        storage.upload_bytes(gradcam_ref, gradcam_bytes, "image/png")
+                        uploaded_paths.append(gradcam_ref)
+                except Exception as exc:
+                    storage.cleanup_uploaded_objects(uploaded_paths)
+                    raise HTTPException(
+                        status_code=500,
+                        detail="Failed to store screening artifacts.",
+                    ) from exc
 
-        return PredictionResponse(**result)
+                try:
+                    saved_record = create_screening_from_prediction(
+                        db,
+                        doctor=authenticated_doctor,
+                        patient=linked_patient,
+                        prediction_result=result,
+                        eye=validated_eye,
+                        original_filename=file.filename,
+                        screening_id=screening_id,
+                        original_image_storage_ref=original_ref,
+                        gradcam_storage_ref=gradcam_ref,
+                    )
+                except Exception as exc:
+                    db.rollback()
+                    storage.cleanup_uploaded_objects(uploaded_paths)
+                    raise HTTPException(
+                        status_code=500,
+                        detail="Failed to persist screening record.",
+                    ) from exc
+                result = {
+                    **result,
+                    "screening_record_id": saved_record.id,
+                    "screening_reference_id": saved_record.reference_id,
+                }
+
+            return PredictionResponse(**result)
+        finally:
+            inference_semaphore.release()
 
     @app.get("/storage/signed")
     def serve_local_signed_artifact(

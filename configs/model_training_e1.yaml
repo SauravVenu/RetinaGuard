@@ -1,0 +1,58 @@
+# RetinaGuard Phase 11 — Experiment E1 Configuration
+# Objective: Improve domain-shift generalization (camera/illumination robustness)
+# while preserving Baseline V1 (EfficientNet-B0, 224x224 ben_graham_clahe, APTOS train/val splits).
+#
+# Strict data boundary:
+# - Train/Val ONLY: manifests/splits/train_ids.csv & manifests/splits/val_ids.csv
+# - Prohibited for training/tuning/selection: test_ids.csv, IDRiD, Messidor-2
+
+model:
+  architecture: "efficientnet_b0"
+  num_classes: 5
+  pretrained: true
+  dropout: 0.30
+
+preprocessing:
+  config_path: "configs/preprocessing.yaml"
+  image_size: 224
+  use_train_stats: false
+  normalization_mean: [0.485, 0.456, 0.406]
+  normalization_std: [0.229, 0.224, 0.225]
+
+augmentation:
+  # Training-only geometric + colour/illumination augmentations.
+  # Validation, test, and inference remain strictly deterministic and unaugmented.
+  horizontal_flip_prob: 0.5
+  vertical_flip_prob: 0.5
+  rotation_degrees: 15.0
+  brightness_jitter: 0.20
+  contrast_jitter: 0.20
+  saturation_jitter: 0.15
+  hue_jitter: 0.03
+  gamma_range: [0.80, 1.25]
+  gamma_prob: 0.5
+  channel_gain_range: [0.90, 1.10]
+  white_balance_prob: 0.5
+
+training:
+  seed: 42
+  epochs: 15
+  batch_size: 64
+  num_workers: 2
+  learning_rate: 0.0003
+  weight_decay: 0.0001
+  scheduler: "cosine"
+  min_lr: 0.000001
+  mixed_precision: true
+  use_class_weights: true
+  class_weight_mode: "inverse_sqrt"
+  label_smoothing: 0.05
+  early_stopping_patience: 4
+  selection_metric: "macro_f1"
+  grad_clip_norm: 1.0
+  checkpoint_dir: "artifacts/experiments/e1"
+  preprocessed_cache_dir: "/content/cache_224"
+
+inference:
+  low_confidence_threshold: 0.60
+  high_entropy_threshold: 1.05

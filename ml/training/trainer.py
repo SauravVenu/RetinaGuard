@@ -21,7 +21,7 @@ import platform
 import random
 import subprocess
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +38,7 @@ from ml.evaluation.metrics import (
 from ml.preprocessing.fundus import PreprocessingConfig, load_preprocessing_config
 from ml.preprocessing.isolation import compute_train_class_weights
 from ml.training.cache import build_preprocessed_cache
+from ml.training.losses import OrdinalHybridCrossEntropyLoss
 from ml.training.dataset import (
     create_dataloaders,
     load_manifest_rows,
@@ -71,6 +72,9 @@ class TrainingConfig:
     min_lr: float = 1e-6
     mixed_precision: bool = True
     use_class_weights: bool = True
+    class_weight_mode: str = "inverse"
+    label_smoothing: float = 0.0
+    ordinal_loss_weight: float = 0.0
     early_stopping_patience: int = 4
     selection_metric: str = "macro_f1"
     grad_clip_norm: float = 1.0
@@ -97,6 +101,9 @@ def load_training_config(
         min_lr=float(tr.get("min_lr", 1e-6)),
         mixed_precision=bool(tr.get("mixed_precision", True)),
         use_class_weights=bool(tr.get("use_class_weights", True)),
+        class_weight_mode=str(tr.get("class_weight_mode", "inverse")),
+        label_smoothing=float(tr.get("label_smoothing", 0.0)),
+        ordinal_loss_weight=float(tr.get("ordinal_loss_weight", 0.0)),
         early_stopping_patience=int(tr.get("early_stopping_patience", 4)),
         selection_metric=str(tr.get("selection_metric", "macro_f1")),
         grad_clip_norm=float(tr.get("grad_clip_norm", 1.0)),
@@ -107,12 +114,20 @@ def load_training_config(
     )
 
     aug = data.get("augmentation", {})
+    gamma_raw = aug.get("gamma_range")
+    gain_raw = aug.get("channel_gain_range")
     aug_cfg = AugmentationConfig(
         horizontal_flip_prob=float(aug.get("horizontal_flip_prob", 0.5)),
         vertical_flip_prob=float(aug.get("vertical_flip_prob", 0.5)),
         rotation_degrees=float(aug.get("rotation_degrees", 15.0)),
         brightness_jitter=float(aug.get("brightness_jitter", 0.10)),
         contrast_jitter=float(aug.get("contrast_jitter", 0.10)),
+        saturation_jitter=float(aug.get("saturation_jitter", 0.0)),
+        hue_jitter=float(aug.get("hue_jitter", 0.0)),
+        gamma_range=(float(gamma_raw[0]), float(gamma_raw[1])) if gamma_raw else None,
+        gamma_prob=float(aug.get("gamma_prob", 0.0)),
+        channel_gain_range=(float(gain_raw[0]), float(gain_raw[1])) if gain_raw else None,
+        white_balance_prob=float(aug.get("white_balance_prob", 0.0)),
     )
 
     prep_path = data.get("preprocessing", {}).get("config_path", "configs/preprocessing.yaml")
@@ -121,6 +136,8 @@ def load_training_config(
         if Path(prep_path).is_file()
         else PreprocessingConfig(target_size=model_cfg.image_size)
     )
+    if prep_cfg.target_size != model_cfg.image_size:
+        prep_cfg = replace(prep_cfg, target_size=model_cfg.image_size)
     return model_cfg, train_cfg, aug_cfg, prep_cfg
 
 
@@ -222,29 +239,61 @@ def _run_validation_epoch(
     criterion: nn.Module,
     device: torch.device,
 ) -> dict[str, Any]:
-    """Evaluate validation loss and full multi-class metrics."""
+    """Evaluate validation loss (total, CE, ordinal) and full multi-class metrics."""
     model.eval()
     total_loss = 0.0
+    total_ce_loss = 0.0
+    total_ord_loss = 0.0
     total_samples = 0
     y_true: list[int] = []
     y_pred: list[int] = []
+    confidences: list[float] = []
+    correct_flags: list[float] = []
 
     with torch.no_grad():
         for batch in val_loader:
             images = batch["image"].to(device, non_blocking=True)
             labels = batch["label"].to(device, non_blocking=True)
             logits = model(images)
-            loss = criterion(logits, labels)
+            if isinstance(criterion, OrdinalHybridCrossEntropyLoss):
+                loss, ce_loss, ord_loss = criterion.forward_components(logits, labels)
+            else:
+                loss = criterion(logits, labels)
+                ce_loss = loss
+                ord_loss = torch.zeros_like(loss)
 
             batch_n = int(labels.size(0))
             total_loss += float(loss.item()) * batch_n
+            total_ce_loss += float(ce_loss.item()) * batch_n
+            total_ord_loss += float(ord_loss.item()) * batch_n
             total_samples += batch_n
-            preds = torch.argmax(logits, dim=-1)
+            probs = torch.softmax(logits, dim=-1)
+            confs, preds = torch.max(probs, dim=-1)
             y_true.extend(labels.cpu().tolist())
             y_pred.extend(preds.cpu().tolist())
+            confidences.extend(confs.cpu().tolist())
+            correct_flags.extend((preds == labels).float().cpu().tolist())
 
     metrics = compute_classification_metrics(y_true, y_pred, num_classes=5)
-    metrics["val_loss"] = round(total_loss / max(1, total_samples), 4)
+    denom = max(1, total_samples)
+    metrics["val_loss"] = round(total_loss / denom, 4)
+    metrics["val_ce_loss"] = round(total_ce_loss / denom, 4)
+    metrics["val_ord_loss"] = round(total_ord_loss / denom, 4)
+    metrics["pdr_under_calls_ge2"] = int(sum(1 for t, p in zip(y_true, y_pred) if t == 4 and p <= 2))
+    metrics["all_errors_ge2"] = int(sum(1 for t, p in zip(y_true, y_pred) if abs(t - p) >= 2))
+    if confidences:
+        conf_arr = np.asarray(confidences, dtype=np.float64)
+        corr_arr = np.asarray(correct_flags, dtype=np.float64)
+        bin_edges = np.linspace(0.0, 1.0, 11)
+        ece = 0.0
+        for lo, hi in zip(bin_edges[:-1], bin_edges[1:]):
+            mask = (conf_arr > lo) & (conf_arr <= hi) if lo > 0 else (conf_arr >= lo) & (conf_arr <= hi)
+            if np.any(mask):
+                ece += (float(np.sum(mask)) / len(conf_arr)) * abs(
+                    float(np.mean(corr_arr[mask])) - float(np.mean(conf_arr[mask]))
+                )
+        metrics["mean_confidence"] = round(float(np.mean(conf_arr)), 4)
+        metrics["ece_10_bin"] = round(float(ece), 4)
     return metrics
 
 
@@ -338,7 +387,10 @@ def train_efficientnet(
     weight_tensor: torch.Tensor | None = None
     if training_config.use_class_weights:
         class_weights_dict = compute_train_class_weights(
-            train_rows, num_classes=model_config.num_classes, strict_train_only=True
+            train_rows,
+            num_classes=model_config.num_classes,
+            strict_train_only=True,
+            mode=training_config.class_weight_mode,
         )
         weight_tensor = torch.tensor(
             [class_weights_dict[c] for c in range(model_config.num_classes)],
@@ -346,7 +398,12 @@ def train_efficientnet(
             device=resolved_device,
         )
 
-    criterion = nn.CrossEntropyLoss(weight=weight_tensor)
+    criterion = OrdinalHybridCrossEntropyLoss(
+        weight=weight_tensor,
+        label_smoothing=float(training_config.label_smoothing),
+        ordinal_weight=float(training_config.ordinal_loss_weight),
+        num_classes=model_config.num_classes,
+    )
     model: RetinaGuardEfficientNet = build_model(model_config).to(resolved_device)
     optimizer = torch.optim.AdamW(
         model.parameters(),
@@ -426,6 +483,8 @@ def train_efficientnet(
         epoch_t0 = time.time()
         model.train()
         running_loss = 0.0
+        running_ce_loss = 0.0
+        running_ord_loss = 0.0
         seen = 0
 
         for batch in loaders["train"]:
@@ -435,7 +494,7 @@ def train_efficientnet(
 
             with torch.amp.autocast("cuda", enabled=use_amp):
                 logits = model(images)
-                loss = criterion(logits, labels)
+                loss, ce_loss, ord_loss = criterion.forward_components(logits, labels)
 
             scaler.scale(loss).backward()
             if training_config.grad_clip_norm > 0:
@@ -446,10 +505,14 @@ def train_efficientnet(
 
             batch_n = int(labels.size(0))
             running_loss += float(loss.item()) * batch_n
+            running_ce_loss += float(ce_loss.item()) * batch_n
+            running_ord_loss += float(ord_loss.item()) * batch_n
             seen += batch_n
 
         scheduler.step()
         train_loss = round(running_loss / max(1, seen), 4)
+        train_ce_loss = round(running_ce_loss / max(1, seen), 4)
+        train_ord_loss = round(running_ord_loss / max(1, seen), 4)
         val_metrics = _run_validation_epoch(model, loaders["val"], criterion, resolved_device)
         current_score = float(val_metrics.get(selection_key, val_metrics["macro_f1"]))
         current_lr = float(optimizer.param_groups[0]["lr"])
@@ -458,12 +521,18 @@ def train_efficientnet(
         epoch_record = {
             "epoch": epoch,
             "train_loss": train_loss,
+            "train_ce_loss": train_ce_loss,
+            "train_ord_loss": train_ord_loss,
             "val_loss": val_metrics["val_loss"],
+            "val_ce_loss": val_metrics["val_ce_loss"],
+            "val_ord_loss": val_metrics["val_ord_loss"],
             "val_accuracy": val_metrics["accuracy"],
             "val_balanced_accuracy": val_metrics["balanced_accuracy"],
             "val_macro_f1": val_metrics["macro_f1"],
             "val_weighted_f1": val_metrics["weighted_f1"],
             "val_qwk": val_metrics["quadratic_weighted_kappa"],
+            "val_pdr_under_calls_ge2": val_metrics["pdr_under_calls_ge2"],
+            "val_all_errors_ge2": val_metrics["all_errors_ge2"],
             "val_per_class": val_metrics["per_class"],
             "learning_rate": current_lr,
             "duration_sec": epoch_sec,
