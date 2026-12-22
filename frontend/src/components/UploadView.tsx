@@ -11,12 +11,24 @@ import {
   UploadCloud,
 } from "lucide-react";
 import { useRetinaGuard } from "@/context/RetinaGuardContext";
+import { hasValidPersistedPatient } from "@/utils/patientValidation";
 import {
   fileToDataUrl,
   MAX_UPLOAD_BYTES,
   submitFundusPrediction,
   validateFundusFile,
 } from "@/services/api";
+
+export function hasValidSavedPatientContext(draftPatient: {
+  patientRecordId?: string | null;
+  patientName?: string | null;
+  patientId?: string | null;
+  age?: string | number | null;
+  sex?: string | null;
+  eye?: string | null;
+}): boolean {
+  return hasValidPersistedPatient(draftPatient);
+}
 
 export function UploadView() {
   const {
@@ -75,7 +87,7 @@ export function UploadView() {
   };
 
   const handleAnalyze = async () => {
-    if (!selectedFile || !previewDataUrl) return;
+    if (!hasValidSavedPatientContext(draftPatient) || !selectedFile || !previewDataUrl) return;
     setIsSubmitting(true);
     setErrorMsg(null);
 
@@ -103,41 +115,54 @@ export function UploadView() {
     }
   };
 
-  const hasPatient = Boolean(draftPatient.patientName.trim() || draftPatient.patientId.trim());
+  const hasPatient = hasValidSavedPatientContext(draftPatient);
+
+  if (!hasPatient) {
+    return (
+      <div className="rg-stack">
+        <section className="rg-card" aria-label="Patient details required">
+          <h2 className="rg-card-title">Patient Details Required</h2>
+          <p className="rg-card-desc">
+            Please enter or look up patient details on the Dashboard before uploading a retinal
+            fundus photograph.
+          </p>
+          <div style={{ marginTop: "16px" }}>
+            <button
+              type="button"
+              className="rg-btn rg-btn-primary"
+              onClick={() => {
+                setDashboardTab("overview");
+                setActiveSection("dashboard");
+              }}
+            >
+              <ArrowLeft size={16} aria-hidden="true" />
+              <span>Go to Dashboard</span>
+            </button>
+          </div>
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="rg-stack">
       <div className="rg-section-toolbar">
-        <button
-          type="button"
-          className="rg-btn rg-btn-secondary"
-          onClick={() => {
-            setDashboardTab("overview");
-            setActiveSection("dashboard");
-          }}
-        >
-          <ArrowLeft size={16} aria-hidden="true" />
-          <span>Back to Dashboard</span>
-        </button>
-
-        {hasPatient && (
-          <div className="rg-patient-strip">
+        <div className="rg-patient-strip">
+          <span>
+            <strong>Patient:</strong> {draftPatient.patientName || "—"}
+          </span>
+          <span>
+            <strong>ID:</strong> <span className="rg-mono">{draftPatient.patientId || "—"}</span>
+          </span>
+          {draftPatient.age && (
             <span>
-              <strong>Patient:</strong> {draftPatient.patientName || "—"}
+              <strong>Age:</strong> {draftPatient.age}
             </span>
-            <span>
-              <strong>ID:</strong> <span className="rg-mono">{draftPatient.patientId || "—"}</span>
-            </span>
-            {draftPatient.age && (
-              <span>
-                <strong>Age:</strong> {draftPatient.age}
-              </span>
-            )}
-            <span>
-              <strong>Eye:</strong> {draftPatient.eye}
-            </span>
-          </div>
-        )}
+          )}
+          <span>
+            <strong>Eye:</strong> {draftPatient.eye}
+          </span>
+        </div>
       </div>
 
       <div className="rg-upload-grid">

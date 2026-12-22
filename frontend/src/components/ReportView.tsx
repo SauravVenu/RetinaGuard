@@ -3,13 +3,12 @@
 import React, { useRef, useState } from "react";
 import {
   AlertCircle,
-  ArrowLeft,
   CheckCircle2,
   FileText,
   Loader2,
-  ScanEye,
 } from "lucide-react";
 import { useRetinaGuard } from "@/context/RetinaGuardContext";
+import { validatePatientDetails } from "@/utils/patientValidation";
 import { uploadScreeningReportPdf } from "@/services/api";
 import {
   getClinicalInterpretation,
@@ -52,10 +51,9 @@ export function ReportView() {
           <button
             type="button"
             className="rg-btn rg-btn-primary"
-            onClick={() => setActiveSection("upload")}
+            onClick={() => setActiveSection("dashboard")}
           >
-            <ScanEye size={15} aria-hidden="true" />
-            <span>New Screening</span>
+            <span>Go to Dashboard</span>
           </button>
         </div>
       </section>
@@ -78,6 +76,15 @@ export function ReportView() {
 
   const handleGeneratePdf = async () => {
     if (generatingLockRef.current) return;
+    const patientCheck = validatePatientDetails(currentScreening.patient);
+    if (!currentScreening.screeningRecordId || !patientCheck.valid) {
+      setPdfError(
+        !currentScreening.screeningRecordId
+          ? "Cannot generate a clinical PDF without a persisted screening record."
+          : `Cannot generate PDF: ${patientCheck.error}`
+      );
+      return;
+    }
     generatingLockRef.current = true;
     setIsGenerating(true);
     setPdfError(null);
@@ -120,15 +127,6 @@ export function ReportView() {
   return (
     <div className="rg-stack">
       <div className="rg-section-toolbar">
-        <button
-          type="button"
-          className="rg-btn rg-btn-secondary"
-          onClick={() => setActiveSection("results")}
-        >
-          <ArrowLeft size={16} aria-hidden="true" />
-          <span>Back to Results</span>
-        </button>
-
         <div className="rg-results-actions">
           <button
             type="button"

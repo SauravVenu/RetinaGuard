@@ -2,16 +2,18 @@
 
 import React, { useState } from "react";
 import {
+  ArrowLeft,
+  ArrowRight,
   FileText,
   History,
   LayoutDashboard,
   LogOut,
   Menu,
-  ScanEye,
   ShieldCheck,
   X,
 } from "lucide-react";
 import { useRetinaGuard } from "@/context/RetinaGuardContext";
+import { hasValidPersistedPatient } from "@/utils/patientValidation";
 
 interface WorkspaceShellProps {
   children: React.ReactNode;
@@ -24,6 +26,7 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
     setActiveSection,
     dashboardTab,
     setDashboardTab,
+    draftPatient,
     currentScreening,
     profile,
     signOut,
@@ -45,11 +48,11 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
 
   const pageTitle =
     activeSection === "upload"
-      ? "New Screening"
+      ? "Upload the Photo"
       : activeSection === "results"
       ? "Screening Results"
       : activeSection === "report"
-      ? "Clinical Report"
+      ? "Reports"
       : dashboardTab === "history"
       ? "Screening History"
       : dashboardTab === "reports"
@@ -57,6 +60,52 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
       : dashboardTab === "approvals"
       ? "Doctor Approvals"
       : "Dashboard";
+
+  const isDashboardOverview = activeSection === "dashboard" && dashboardTab === "overview";
+  const isUploadPage = activeSection === "upload";
+  const isResultsPage = activeSection === "results";
+  const isHistoryPage = activeSection === "dashboard" && dashboardTab === "history";
+  const isReportsListPage = activeSection === "dashboard" && dashboardTab === "reports";
+  const isIndividualReportPage = activeSection === "report";
+  const isApprovalsPage = activeSection === "dashboard" && dashboardTab === "approvals";
+  const hasValidPatient = hasValidPersistedPatient(draftPatient);
+
+  const headerBackAction = isDashboardOverview
+    ? null
+    : isUploadPage
+    ? { label: "Back to Dashboard", disabled: false, onClick: () => goDashboardTab("overview") }
+    : isResultsPage
+    ? {
+        label: "Back to Upload the Photo",
+        disabled: !hasValidPatient,
+        onClick: () => goSection("upload"),
+      }
+    : isHistoryPage
+    ? { label: "Back to Dashboard", disabled: false, onClick: () => goDashboardTab("overview") }
+    : isReportsListPage
+    ? {
+        label: "Back to Upload the Photo",
+        disabled: !hasValidPatient,
+        onClick: () => goSection("upload"),
+      }
+    : isIndividualReportPage
+    ? {
+        label: "Back to Results",
+        disabled: !currentScreening,
+        onClick: () => setActiveSection("results"),
+      }
+    : isApprovalsPage
+    ? { label: "Back to Dashboard", disabled: false, onClick: () => goDashboardTab("overview") }
+    : null;
+
+  const headerForwardAction = isUploadPage
+    ? {
+        label: "Forward to Reports",
+        disabled: false,
+        onClick: () =>
+          currentScreening ? goSection("report") : goDashboardTab("reports"),
+      }
+    : null;
 
   return (
     <div className="rg-app-layout">
@@ -97,17 +146,6 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
           >
             <LayoutDashboard size={17} aria-hidden="true" />
             <span>Dashboard</span>
-          </button>
-
-          <button
-            type="button"
-            className={`rg-nav-item ${
-              activeSection === "upload" || activeSection === "results" ? "is-active" : ""
-            }`}
-            onClick={() => goSection("upload")}
-          >
-            <ScanEye size={17} aria-hidden="true" />
-            <span>New Screening</span>
           </button>
 
           <button
@@ -190,6 +228,37 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
             </button>
             <h1 className="rg-topbar-title">{pageTitle}</h1>
           </div>
+
+          {(headerBackAction || headerForwardAction) && (
+            <div className="rg-topbar-nav" role="navigation" aria-label="Page navigation">
+              {headerBackAction && (
+                <button
+                  type="button"
+                  className="rg-topbar-arrow-btn"
+                  aria-label={headerBackAction.label}
+                  title={headerBackAction.label}
+                  disabled={headerBackAction.disabled}
+                  onClick={headerBackAction.onClick}
+                >
+                  <ArrowLeft size={16} aria-hidden="true" />
+                  <span>{headerBackAction.label}</span>
+                </button>
+              )}
+              {headerForwardAction && (
+                <button
+                  type="button"
+                  className="rg-topbar-arrow-btn"
+                  aria-label={headerForwardAction.label}
+                  title={headerForwardAction.label}
+                  disabled={headerForwardAction.disabled}
+                  onClick={headerForwardAction.onClick}
+                >
+                  <span>{headerForwardAction.label}</span>
+                  <ArrowRight size={16} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          )}
         </header>
 
         <main

@@ -145,6 +145,7 @@ def create_app(
     database_url: Optional[str] = None,
     jwt_secret: Optional[str] = None,
     require_auth: Optional[bool] = None,
+    require_patient_for_predict: Optional[bool] = None,
     env: Optional[str] = None,
     cookie_secure: Optional[bool] = None,
     cookie_samesite: Optional[str] = None,
@@ -204,6 +205,11 @@ def create_app(
 
         app.state.env = resolved_env
         app.state.require_auth = resolved_require_auth
+        app.state.require_patient_for_predict = (
+            bool(require_patient_for_predict)
+            if require_patient_for_predict is not None
+            else (resolved_env == "production")
+        )
         app.state.cookie_secure = resolved_cookie_secure
         app.state.cookie_samesite = resolved_cookie_samesite
         app.state.rate_limit_enabled = resolved_rate_limit_enabled
@@ -361,20 +367,39 @@ def create_app(
         include_gradcam: bool = Query(default=True),
         target_class: Optional[int] = Query(default=None, ge=0, le=4),
         patient_id: Optional[str] = Query(default=None, max_length=36),
-        eye: str = Query(default="Right Eye (OD)", max_length=32),
+        eye: Optional[str] = Query(default=None, max_length=32),
         db=Depends(get_db),
     ) -> PredictionResponse:
         authenticated_doctor: Optional[Doctor] = None
-        if getattr(request.app.state, "require_auth", True) or patient_id is not None:
+        require_auth_enabled = bool(getattr(request.app.state, "require_auth", True))
+        strict_patient_required = bool(getattr(request.app.state, "require_patient_for_predict", False))
+        if require_auth_enabled or patient_id is not None:
             authenticated_doctor = get_current_doctor(request=request, db=db)
 
+        if strict_patient_required and (patient_id is None or not patient_id.strip()):
+            raise HTTPException(
+                status_code=422,
+                detail="A valid saved patient_id is required to perform a screening.",
+            )
+
+        if strict_patient_required:
+            if eye is None or not eye.strip():
+                raise HTTPException(
+                    status_code=422,
+                    detail="Eye must be explicitly selected (Right Eye (OD), Left Eye (OS), or Both / Unspecified).",
+                )
+            validated_eye = validate_eye_value(eye)
+        else:
+            effective_eye = eye if (eye is not None and eye.strip()) else "Right Eye (OD)"
+            validated_eye = validate_eye_value(effective_eye) if patient_id is not None else effective_eye
+
         linked_patient: Optional[Patient] = None
-        validated_eye = validate_eye_value(eye) if patient_id is not None else eye
         if patient_id is not None:
             assert authenticated_doctor is not None
+            cleaned_patient_id = patient_id.strip()
             linked_patient = db.execute(
                 select(Patient).where(
-                    Patient.id == patient_id,
+                    Patient.id == cleaned_patient_id,
                     Patient.hospital_id == authenticated_doctor.hospital_id,
                 )
             ).scalar_one_or_none()
@@ -382,6 +407,17 @@ def create_app(
                 raise HTTPException(
                     status_code=404,
                     detail="Patient not found in your hospital.",
+                )
+            if strict_patient_required and (
+                not (linked_patient.full_name or "").strip()
+                or not (linked_patient.hospital_patient_id or "").strip()
+                or linked_patient.age is None
+                or not (1 <= int(linked_patient.age) <= 120)
+                or not (linked_patient.sex or "").strip()
+            ):
+                raise HTTPException(
+                    status_code=422,
+                    detail="Patient record is missing mandatory details (name, hospital ID, age 1-120, and sex).",
                 )
 
         if file.content_type and file.content_type.lower() not in ALLOWED_CONTENT_TYPES:

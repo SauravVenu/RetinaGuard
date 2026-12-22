@@ -548,6 +548,45 @@ textarea {
   color: var(--rg-deep-charcoal);
 }
 
+.rg-topbar-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rg-topbar-arrow-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--rg-border);
+  background: var(--rg-white);
+  color: var(--rg-deep-charcoal);
+  font-size: 0.85rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.rg-topbar-arrow-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rg-topbar-arrow-btn:hover {
+  background: var(--rg-surface-muted, #f4f6f8);
+  border-color: var(--rg-primary, #1f6f78);
+  color: var(--rg-primary, #1f6f78);
+}
+
+.rg-topbar-arrow-btn:focus-visible {
+  outline: 2px solid var(--rg-primary, #1f6f78);
+  outline-offset: 2px;
+}
+
 .rg-workspace-content {
   padding: 32px 36px 60px;
   max-width: 1480px;

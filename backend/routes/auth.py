@@ -139,7 +139,11 @@ def login_doctor(
         hospital = db.get(Hospital, doctor.hospital_id)
     except HTTPException:
         raise
-    except SQLAlchemyError as exc:
+    except (SQLAlchemyError, TimeoutError, ConnectionError, OSError) as exc:
+        try:
+            db.rollback()
+        except Exception:
+            pass
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Authentication service is temporarily unavailable. Please try again in a moment.",
